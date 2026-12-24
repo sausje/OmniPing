@@ -1,7 +1,7 @@
 // A stack of timeline graphs that share one time window, one hover cursor
 // and one data cache. Used by the monitor screen and pop-out windows.
 
-import { S, series, settings, intervalOf, now, ensureLive, pref, setPref, addrOf, offRanges } from './store.js';
+import { S, series, settings, intervalOf, now, ensureLive, pref, setPref, addrOf, offRanges, latencyClass } from './store.js';
 import { fetchSamples } from './api.js';
 import { drawGraph, drawCursor, drawAxis, valueAt, seg, seriesSeg, lossAt, drawBand } from './graphs.js';
 import { openLossDetail, openPeriodDetail } from './lossdetail.js';
@@ -17,6 +17,8 @@ const MIN_SPAN = 30e3, MAX_SPAN = 90 * 86400e3;
  *   scroller: element that scrolls the rows (for lazy drawing)
  *   onFocus(t), onContext(e, id, t), onSelect(id), statsFor(id) → focus stats (for the band),
  *   prefKey: where to remember the span
+ *   nums: show the newest ping, the average and the loss to the right of each graph
+ *   heading(t, previous) → HTML to put above a row, or ''
  * }
  */
 export class Timelines {
@@ -60,7 +62,11 @@ export class Timelines {
     for (const r of this.rows) this.io.unobserve(r.root);
     this.rows = [];
     container.innerHTML = '';
+    let before = null;
     for (const t of targets) {
+      const head = this.o.heading && this.o.heading(t, before);
+      if (head) container.append(el(head));
+      before = t;
       const root = el(`<div class="tl ${t.id === selected ? 'sel' : ''}" data-id="${t.id}" style="height:${height || settings().timelineHeight}px">
         <div class="tl-label" title="${esc(t.name)} (${esc(addrOf(t))})">
           <div class="n"><span class="sd"></span><span class="nm">${esc(t.name)}</span><span class="ls" title="Packet loss over the time this graph shows"></span></div>
@@ -72,9 +78,10 @@ export class Timelines {
           </div>
         </div>
         <div class="tl-graph"><canvas class="base"></canvas><canvas class="ovl"></canvas></div>
+        ${this.o.nums ? '<div class="tl-nums"><span class="cur"></span><span class="avg"></span><span class="los"></span></div>' : ''}
       </div>`);
       container.append(root);
-      const row = { id: t.id, root, base: root.querySelector('.base'), ovl: root.querySelector('.ovl'), label: root.querySelector('.s'), loss: root.querySelector('.ls'), dot: root.querySelector('.sd'), graph: root.querySelector('.tl-graph'), visible: true, stale: true };
+      const row = { id: t.id, root, base: root.querySelector('.base'), ovl: root.querySelector('.ovl'), label: root.querySelector('.s'), loss: root.querySelector('.ls'), dot: root.querySelector('.sd'), graph: root.querySelector('.tl-graph'), nums: root.querySelector('.tl-nums'), view: null, visible: true, stale: true };
       this.rows.push(row);
       this.io.observe(root);
       this.wire(row);
@@ -279,9 +286,13 @@ export class Timelines {
       const s = settings();
       const comments = S.st.comments || [];
       for (const row of this.rows) {
-        if (!row.visible) continue;
         const t = S.byId.get(row.id);
         if (!t) continue;
+        if (!row.visible) {
+          // Not drawn, but the headline about this time counts every host.
+          if (this.o.nums && this.end != null) row.view = labelOf(t, this.sourceFor(t, from, to), from, to);
+          continue;
+        }
         row.src = this.sourceFor(t, from, to);
         const fst = this.o.statsFor ? this.o.statsFor(t.id) : null;
         row.g = drawGraph(row.base, row.src, {
@@ -290,11 +301,15 @@ export class Timelines {
           comments: comments.filter(c => !c.target || c.target === t.id),
           off: offRanges(t, from, to),
         });
-        const lab = labelOf(t, row.src, from, to);
-        row.label.textContent = lab.text;
+        const lab = row.view = labelOf(t, row.src, from, to);
+        row.label.textContent = this.o.nums ? addrOf(t) : lab.text;
+        if (row.nums) this.drawNums(row, t, lab, to);
         row.loss.textContent = lab.loss == null ? '' : lossText(lab.loss) + ' loss';
         row.loss.className = 'ls ' + (lab.loss >= 20 ? 'bad' : lab.loss > 0 ? 'warn' : '');
-        if (this.o.levelFor) row.dot.className = 'sd ' + this.o.levelFor(t.id);
+        // In the past, the dot is about that time too.
+        const past = this.o.nums && !this.live();
+        if (past) row.dot.className = 'sd ' + (lab.loss == null ? '' : lab.loss >= 20 ? 'bad' : lab.loss >= 1 ? 'warn' : 'good');
+        else if (this.o.levelFor) row.dot.className = 'sd ' + (t.paused ? 'paused' : this.o.levelFor(t.id));
       }
       if (this.axis) drawAxis(this.axis, from, to, this.cursor, this.live());
       this.o.onDraw && this.o.onDraw(from, to);
@@ -311,6 +326,17 @@ export class Timelines {
     }
   }
 
+  drawNums(row, t, lab, to) {
+    const s = series(t.id), i = this.live() ? s.length - 1 : -1;
+    const [cur, avg, los] = row.nums.children;
+    const v = i >= 0 ? s.r[i] : null;
+    cur.textContent = t.paused ? 'paused' : v == null ? '' : v < 0 ? 'lost' : fmtMs(v);
+    cur.className = 'cur ' + (v < 0 ? 'bad' : latencyClass(v));
+    avg.textContent = fmtMs(lab.avg);
+    los.textContent = lab.loss == null ? '—' : lossText(lab.loss);
+    los.className = 'los ' + (lab.loss >= 20 ? 'bad' : lab.loss > 0 ? 'warn' : '');
+  }
+
   destroy() {
     if (this.frame) cancelAnimationFrame(this.frame);
     this.io.disconnect();
@@ -323,9 +349,9 @@ export function lossText(v) {
   return +v.toFixed(v < 1 ? 2 : 1) + '%';
 }
 
-/** "1.1.1.1 · avg 8.9 ms" and the packet loss, over what the graph shows. */
+/** "1.1.1.1 · avg 8.9 ms" and the numbers over what the graph shows. */
 function labelOf(t, src, from, to) {
-  let n = 0, lost = 0, sum = 0, got = 0;
+  let n = 0, lost = 0, sum = 0, got = 0, min = Infinity, max = -Infinity;
   if (src.b) {
     const b = src.b;
     for (let i = 0; i < b.n.length; i++) {
@@ -333,17 +359,18 @@ function labelOf(t, src, from, to) {
       if (t0 + b.step <= from || t0 > to || (src.rawFrom != null && t0 >= src.rawFrom)) continue;
       n += b.n[i]; lost += b.lost[i];
       const g = b.n[i] - b.lost[i];
-      if (g > 0 && b.avg[i] >= 0) { got += g; sum += b.avg[i] * g; }
+      if (g > 0 && b.avg[i] >= 0) { got += g; sum += b.avg[i] * g; min = Math.min(min, b.min[i]); max = Math.max(max, b.max[i]); }
     }
   }
   for (const sg of src.raw || []) for (let i = sg.i0; i < sg.i1; i++) {
     if (sg.t[i] < from || sg.t[i] > to) continue;
     n++;
-    if (sg.r[i] < 0) lost++; else { got++; sum += sg.r[i]; }
+    const r = sg.r[i];
+    if (r < 0) lost++; else { got++; sum += r; if (r < min) min = r; if (r > max) max = r; }
   }
   const addr = addrOf(t);
-  if (!n) return { text: `${addr} · no samples here`, loss: null };
-  return { text: got ? `${addr} · avg ${fmtMs(sum / got)} ms` : `${addr} · no reply`, loss: lost * 100 / n };
+  if (!n) return { text: `${addr} · no samples here`, n, loss: null, avg: null, min: null, max: null };
+  return { text: got ? `${addr} · avg ${fmtMs(sum / got)} ms` : `${addr} · no reply`, n, loss: lost * 100 / n, avg: got ? sum / got : null, min: got ? min : null, max: got ? max : null };
 }
 
 /** Text for the "sample set" line. */

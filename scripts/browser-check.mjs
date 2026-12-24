@@ -99,25 +99,35 @@ async function main() {
   });
 
   const failures = [];
+  // Every page in the classic layout; in the new one those that differ.
+  const newRoutes = ['#/', `#/target/${target}`, '#/alerts', '#/report', '#/settings/display'];
   const sizes = [['desktop', 1440, 900, false], ['phone', 390, 844, true]];
-  for (const [size, width, height, mobile] of sizes) {
+  const runs = [['classic', routes], ['new', newRoutes]].flatMap(([layout, list]) => sizes.map(s => [layout, list, ...s]));
+  let opened = 0;
+  for (const [layout, list, size, width, height, mobile] of runs) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
-    for (const r of routes) {
+    await cdp.send('Page.navigate', { url: base });
+    await sleep(500);
+    await cdp.send('Runtime.evaluate', { expression: `localStorage.setItem('op-layout', '"${layout}"'); location.reload()` });
+    await sleep(700);
+    for (const r of list) {
+      opened++;
       errors = [];
       await cdp.send('Page.navigate', { url: base + r });
       await sleep(1500);
       const res = await cdp.send('Runtime.evaluate', {
-        expression: `({ text: document.body.innerText.slice(0, 4000), shown: !!document.querySelector('#app')?.children.length,
-          wide: [...document.querySelectorAll('.view, .page-scroll, .st-main, .mlist, .al-layout, .al-main')].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className).join(', ') })`,
+        expression: `({ text: document.body.innerText.slice(0, 4000), shown: !!document.querySelector('#app')?.children.length, fresh: !!document.querySelector('.ov-list'),
+          wide: [...document.querySelectorAll('.view, .page-scroll, .st-main, .mlist, .al-layout, .al-main, .ov-list')].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className).join(', ') })`,
         returnByValue: true,
       });
       const page = res.result?.result?.value || {};
       // In this plain server mode the app settings answer 404 by design.
       const found = errors.filter(e => !(e.includes('/api/app') && e.includes('404')));
       if (!page.shown) found.push('nothing was drawn');
+      if (r === '#/' && page.fresh !== (layout === 'new')) found.push('this is not the ' + layout + ' layout');
       if (page.wide) found.push('wider than the screen: ' + page.wide);
       if (/could not be shown/i.test(page.text || '')) found.push('the page says it could not be shown: ' + page.text.match(/could not be shown[^\n]*\n?[^\n]*/i)[0].replace(/\s+/g, ' '));
-      const line = `${size.padEnd(7)} ${r}`;
+      const line = `${layout.padEnd(7)} ${size.padEnd(7)} ${r}`;
       if (found.length) { failures.push(`${line}\n    ${[...new Set(found)].join('\n    ')}`); console.log(`FAIL ${line}`); } else console.log(`ok   ${line}`);
     }
   }
@@ -125,7 +135,7 @@ async function main() {
   if (failures.length) {
     console.log(`\n${failures.length} page${failures.length === 1 ? '' : 's'} failed:\n${failures.join('\n')}`);
     process.exitCode = 1;
-  } else console.log(`\nAll ${routes.length * sizes.length} pages opened without errors.`);
+  } else console.log(`\nAll ${opened} pages opened without errors.`);
 }
 
 try {

@@ -1,7 +1,7 @@
 // Settings: General, Display and Packet, plus storage,
 // notification channels, import/export, the Windows app and server details.
 
-import { S, on, pref, setPref, settings, now } from './store.js';
+import { S, on, pref, setPref, settings, now, layout, setLayout } from './store.js';
 import { api } from './api.js';
 import { fmtBytes, fmtNum, fmtDuration, fmtDateTime, fmtDate, esc } from './fmt.js';
 import { icon, modal, toast, errorToast, confirmDialog, promptDialog, themeSwitch, chime } from './ui.js';
@@ -44,6 +44,13 @@ const CHANNEL_TYPES = {
   browser: { label: 'Open OmniPing pages', desc: 'A pop-up and sound in every open OmniPing page.', fields: [['sound', 'Play a sound', 'on', ['on', 'off']]], help: 'Only works while a page is open. For alerts that reach you anywhere, add ntfy, Telegram or email.' },
 };
 
+// Small drawings of the two layouts.
+const wave = (x, y, w) => `<path d="M${x} ${y}h${w * .3}l2-5 2 5h${w * .4}l1.5-3 1.5 3h${w * .3 - 7}" fill="none" stroke="var(--ink)"/>`;
+const LAYOUT_ART = {
+  classic: `<svg viewBox="0 0 160 90" aria-hidden="true"><path d="M0 11h160M0 46h160" stroke="var(--line)"/><path d="M6 6h26M110 6h44" stroke="var(--dim)" stroke-width="2.5"/>${[19, 28, 37].map(y => `<path d="M6 ${y}h28M42 ${y}h20M72 ${y}h8M86 ${y}h8M100 ${y}h8" stroke="var(--dim)" stroke-width="2"/><path d="M122 ${y}h18" stroke="var(--ink)" stroke-width="2"/>`).join('')}${[58, 70, 82].map(y => `<path d="M6 ${y - 2}h22" stroke="var(--dim)" stroke-width="2"/>${wave(40, y, 112)}`).join('')}</svg>`,
+  new: `<svg viewBox="0 0 160 90" aria-hidden="true"><path d="M24 0v90M118 24v66M24 24h136" stroke="var(--line)"/><path d="M5 8h13M5 18h10M5 26h12M5 34h9" stroke="var(--dim)" stroke-width="2.5"/><path d="M30 8h50" stroke="var(--ink)" stroke-width="4"/><path d="M30 18h100" stroke="var(--dim)"/><path d="M60 18v-4M98 18v-6M112 18v-3" stroke="var(--loss)" stroke-width="2"/>${[34, 46, 58, 70, 82].map(y => `<path d="M30 ${y - 2}h14" stroke="var(--dim)" stroke-width="2"/>${wave(50, y, 60)}`).join('')}<path d="M124 31h18" stroke="var(--ink)" stroke-width="3"/>${wave(124, 52, 30)}<path d="M124 64h28M124 72h22" stroke="var(--dim)" stroke-width="2"/></svg>`,
+};
+
 export function mount(root, section) {
   const offs = [];
   const sec = sections().some(s => s[0] === section) ? section : 'general';
@@ -84,7 +91,9 @@ export function mount(root, section) {
     }
     if (sec === 'display') {
       const cols = [['address', 'Address'], ['loss', 'Loss'], ['cur', 'Current'], ['avg', 'Average'], ['min', 'Minimum'], ['max', 'Maximum'], ['jitter', 'Jitter'], ['graph', 'Graph']];
-      html = `<h2>Display</h2><p class="intro">How the table and graphs look. These apply to every browser.</p>` +
+      html = `<h2>Display</h2><p class="intro">How OmniPing looks. The layout is for this browser only; the rest applies to every browser.</p>` +
+        group('Layout', `<div class="lay-pick" role="radiogroup" aria-label="Layout">${[['classic', 'Classic', 'A table with the numbers, and the timelines below it.'], ['new', 'New', 'One list with a timeline in every row, a strip of the last week, and a host’s details beside the list.']].map(([k, l, d]) =>
+          `<label class="${layout() === k ? 'on' : ''}"><input type="radio" name="layout" data-layout="${k}" ${layout() === k ? 'checked' : ''}>${LAYOUT_ART[k]}<b>${l}</b><span>${d}</span></label>`).join('')}</div>`) +
         group('Latency colours', row('Show the legend of good, warning and critical times', '', sw('showLegend'), 'showLegend') +
           row('Warning (yellow) from', 'Averages at or above this are shown in yellow.', num('warnMs', 'ms', { min: 1 }), 'warnMs') +
           row('Critical (red) from', 'Averages at or above this are shown in red.', num('critMs', 'ms', { min: 1 }), 'critMs') +
@@ -376,6 +385,11 @@ ${p.body}`, at: Date.now(), loading: false };
     if (t.matches('[data-col]')) {
       const cols = [...main.querySelectorAll('[data-col]')].filter(x => x.checked).map(x => x.dataset.col);
       save('columns', cols);
+      return;
+    }
+    if (t.matches('[data-layout]')) {
+      setLayout(t.dataset.layout);
+      document.querySelector(`[data-layout="${t.dataset.layout}"]`)?.focus();
       return;
     }
     if (t.matches('[data-app]')) { saveApp({ [t.dataset.app]: t.checked }, 'app-' + t.dataset.app); return; }
