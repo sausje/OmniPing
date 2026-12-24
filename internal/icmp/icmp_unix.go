@@ -106,7 +106,7 @@ func (p *sockPinger) Ping(ctx context.Context, dst netip.Addr, size int, timeout
 	var k waitKey
 	for range 1 << 16 {
 		p.seq++
-		k = waitKey{v6, p.seq, dst}
+		k = waitKey{v6, p.seq, dst.WithZone("")} // replies come without the zone (fe80::1%eth0)
 		if _, busy := p.wait[k]; !busy {
 			break
 		}

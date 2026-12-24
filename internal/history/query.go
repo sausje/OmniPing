@@ -68,16 +68,18 @@ func (st *Store) Query(id string, from, to int64, maxPoints int, intervalMs int6
 	raw := count <= int64(maxPoints)
 	step := NiceStep((to - from + int64(maxPoints) - 1) / int64(maxPoints))
 	minutes := !raw && !memCovers && step%minMs == 0
+	pend := s.unwrittenMinutes(from, to)
 	var mem []Sample
-	var pend []minuteRec
-	if minutes {
-		pend = s.unwrittenMinutes(from, to)
-	} else {
+	if !minutes {
 		mem = s.memRange(from, to)
 	}
 	dir := s.dir
 	s.mu.Unlock()
 
+	if !minutes && !memCovers && from < memFrom && onlySummaries(dir, from, min(to, memFrom-1)) {
+		// The samples of some days are gone, so a minute is as fine as it gets.
+		minutes, step = true, NiceStep(max(step, minMs))
+	}
 	if minutes {
 		b0 := from / step * step
 		agg := newBuckets(int((to-b0)/step + 1))
@@ -162,13 +164,9 @@ func minuteRange(dir string, from, to int64, unwritten []minuteRec) []minuteRec 
 	}
 	var out []minuteRec
 	for _, day := range daysBetween(from, to) {
-		name := filepath.Join(dir, day+".min")
-		if _, err := os.Stat(name); err != nil {
-			continue
-		}
-		recs, err := readMin(name, from, to)
-		if err != nil {
-			continue
+		recs, err := readMin(filepath.Join(dir, day+".min"), from, to)
+		if os.IsNotExist(err) {
+			recs = summarize(rawFiles(dir, max(from, dayOf(day)), min(to, dayOf(day)+dayMs-1)))
 		}
 		for _, m := range recs {
 			if !have[m.Minute] {
@@ -177,6 +175,38 @@ func minuteRange(dir string, from, to int64, unwritten []minuteRec) []minuteRec 
 		}
 	}
 	return append(out, unwritten...)
+}
+
+// summarize makes one-minute summaries of samples, for days without a
+// summary file.
+func summarize(list []Sample) []minuteRec {
+	var out []minuteRec
+	var acc minuteAcc
+	for _, x := range list {
+		if acc.n > 0 && x.T/minMs != acc.minute {
+			out = append(out, acc.rec())
+			acc = minuteAcc{}
+		}
+		acc.add(x.T/minMs, x.R)
+	}
+	if acc.n > 0 {
+		out = append(out, acc.rec())
+	}
+	return out
+}
+
+// onlySummaries tells whether a day between from and to has one-minute
+// summaries but no samples any more.
+func onlySummaries(dir string, from, to int64) bool {
+	for _, day := range daysBetween(from, to) {
+		if _, err := os.Stat(filepath.Join(dir, day+".raw")); !os.IsNotExist(err) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, day+".min")); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 type buckets struct {

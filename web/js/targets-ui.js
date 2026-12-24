@@ -2,8 +2,8 @@
 
 import { S, on, pref, setPref, settings, addrOf, offText, serverClockDiffers } from './store.js';
 import { api } from './api.js';
-import { fmtMs, fmtNum, fmtTime, fmtDateTime, fmtInterval, esc } from './fmt.js';
-import { modal, icon, toast, errorToast, confirmDialog, promptDialog, el } from './ui.js';
+import { fmtMs, fmtNum, fmtDateTime, fmtInterval, esc } from './fmt.js';
+import { modal, icon, toast, errorToast, confirmDialog, promptDialog } from './ui.js';
 
 const INTERVALS = [100, 250, 500, 1000, 2000, 2500, 5000, 10000, 30000, 60000, 300000];
 
@@ -300,7 +300,7 @@ export function editTarget(t, focus = '') {
   };
   m.root.querySelector('[data-save]').addEventListener('click', save);
   m.root.querySelector('form').addEventListener('submit', e => { e.preventDefault(); save(); });
-  m.root.querySelector('[data-del]').addEventListener('click', async () => { m.close(); deleteTarget(t); });
+  m.root.querySelector('[data-del]').addEventListener('click', async () => { if (await deleteTarget(t)) m.close(); });
 }
 
 /** Groups in display order: the saved order, then any only targets use. */
@@ -359,14 +359,16 @@ export function openMoveToGroup(ids = [], group = '') {
   setTimeout(() => (group ? m.root.querySelector('[data-id]') : name)?.focus(), 30);
 }
 
+/** Ask, then delete. Tells whether it was deleted. */
 export async function deleteTarget(t) {
   const ok = await confirmDialog(`Delete ${t.name} (${addrOf(t)})? Its ${fmtNum(t.count || 0)} stored samples and comments are deleted too.`, { title: 'Delete target', ok: 'Delete', danger: true });
-  if (!ok) return;
+  if (!ok) return false;
   try {
     await api.del('targets/' + t.id);
     toast('Target deleted', t.name, { timeout: 3000 });
     if (location.hash.startsWith('#/target/' + t.id)) location.hash = '#/';
-  } catch (err) { errorToast(err); }
+    return true;
+  } catch (err) { errorToast(err); return false; }
 }
 
 export async function renameTarget(t) {

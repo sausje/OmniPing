@@ -50,6 +50,10 @@ type authStore struct {
 	fromEnv bool
 	saved   authFileData
 	failed  map[string][]time.Time // wrong passwords per address
+	// The last password that was right, as a quick hash with a random key.
+	// Prometheus sends it with every scrape, and the slow hash takes a
+	// Raspberry Pi a good part of a second.
+	quickKey, quick []byte
 }
 
 type authFileData struct {
@@ -61,7 +65,8 @@ type authFileData struct {
 
 // loadAuth reads auth.json, and applies OMNIPING_PASSWORD when it is set.
 func loadAuth(dataDir string) (*authStore, error) {
-	s := &authStore{file: filepath.Join(dataDir, authFile), failed: map[string][]time.Time{}}
+	s := &authStore{file: filepath.Join(dataDir, authFile), failed: map[string][]time.Time{}, quickKey: make([]byte, 32)}
+	rand.Read(s.quickKey)
 	if b, err := os.ReadFile(s.file); err == nil {
 		if err := json.Unmarshal(b, &s.saved); err != nil {
 			return nil, fmt.Errorf("%s: %v", authFile, err)
@@ -103,12 +108,27 @@ func (s *authStore) matches(pw string) bool {
 	if saved.Hash == "" {
 		return false
 	}
+	mac := hmac.New(sha256.New, s.quickKey)
+	mac.Write([]byte(saved.Hash + "\x00" + pw))
+	quick := mac.Sum(nil)
+	s.mu.Lock()
+	known := hmac.Equal(quick, s.quick)
+	s.mu.Unlock()
+	if known {
+		return true
+	}
 	salt, err1 := base64.StdEncoding.DecodeString(saved.Salt)
 	want, err2 := base64.StdEncoding.DecodeString(saved.Hash)
 	if err1 != nil || err2 != nil || saved.Rounds < 1 {
 		return false
 	}
-	return hmac.Equal(hashPassword(pw, salt, saved.Rounds), want)
+	if !hmac.Equal(hashPassword(pw, salt, saved.Rounds), want) {
+		return false
+	}
+	s.mu.Lock()
+	s.quick = quick
+	s.mu.Unlock()
+	return true
 }
 
 // set changes the password; an empty one turns it off. Every browser is
@@ -189,6 +209,10 @@ func (s *authStore) tooMany(addr string) bool {
 		if time.Since(t) < failedWindow {
 			keep = append(keep, t)
 		}
+	}
+	if len(keep) == 0 {
+		delete(s.failed, addr)
+		return false
 	}
 	s.failed[addr] = keep
 	return len(keep) >= failedMax

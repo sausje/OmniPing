@@ -6,10 +6,10 @@ import { api, fetchSamples } from './api.js';
 import { drawGraph, drawCursor, drawOverview, valueAt, seg, seriesSeg, lossAt } from './graphs.js';
 import { openLossDetail } from './lossdetail.js';
 import { fmtMs, fmtTime, fmtDate, fmtDateTime, fmtDuration, fmtNum, fmtWhen, fmtInterval, esc } from './fmt.js';
-import { icon, el, contextMenu, toast, errorToast } from './ui.js';
+import { icon, contextMenu, setHTML, errorToast } from './ui.js';
 import { editTarget, addComment } from './targets-ui.js';
 import { popOut } from './monitor.js';
-import { rangeText } from './timelines.js';
+import { rangeText, lossText } from './timelines.js';
 
 const SPANS = [[900, '15m'], [3600, '1h'], [21600, '6h'], [86400, '24h'], [172800, '48h'], [604800, '7d'], [2592000, '30d']];
 const RAW_LIMIT = 4000;
@@ -25,8 +25,8 @@ export function mount(root, id) {
 
   root.innerHTML = `<div class="page-scroll"><div class="page">
     <div class="crumb" data-crumb></div>
-    <div class="head" data-head></div>
-    <div class="card">
+    <div class="head"><div data-head style="min-width:0;flex:1"></div><div class="acts" data-acts></div></div>
+    <div class="card hist-card">
       <div class="card-h">
         <div class="seg" data-spans>${SPANS.map(([s, l]) => `<button data-span="${s}">${l}</button>`).join('')}</div>
         <span class="range"><button class="btn sm icon" data-prev title="Earlier">${icon('back')}</button><span data-range></span><button class="btn sm icon" data-next title="Later">${icon('next')}</button></span>
@@ -59,19 +59,16 @@ export function mount(root, id) {
     const act = S.active.filter(a => a.target === id || a.targets?.includes(id));
     const st = statsOf(series(id).t, series(id).r, Math.max(0, series(id).length - settings().samplesToInclude), series(id).length);
     const lv = t.paused ? 'paused' : level(st);
-    q('[data-head]').innerHTML = `<div style="min-width:0;flex:1">
-        <h1><span class="sd ${lv}" style="width:12px;height:12px"></span>${esc(t.name)}
+    setHTML(q('[data-head]'), `<h1><span class="sd ${lv}" style="width:12px;height:12px"></span>${esc(t.name)}
           ${act.map(a => `<span class="chip bad" title="${esc(a.ruleName)}"><span class="sd bad" style="width:7px;height:7px;box-shadow:none"></span>In alert: ${esc(a.target ? a.reason || a.ruleName : a.ruleName)}</span>`).join('')}
           ${t.paused ? '<span class="chip">Paused</span>' : ''}${t.error ? `<span class="chip bad">${esc(t.error)}</span>` : ''}</h1>
-        <div class="meta">${esc(t.ip ? addrOf(t) : 'not resolved')}${t.lookup ? ' · DNS lookup of ' + esc(t.lookup) : t.port ? ' · TCP connection to port ' + t.port : ''}${t.dnsName && t.dnsName !== t.ip ? ' · ' + esc(t.dnsName) : ''}${t.host !== t.ip ? ' · typed as ' + esc(t.host) : ''}${t.group ? ' · group ' + esc(t.group) : ''}${t.off?.length ? ' · expected off ' + t.off.map(offText).join(', ') : ''} · every ${fmtInterval(intervalOf(t))} · monitored since ${fmtDate(t.added)}</div>
-      </div>
-      <div class="acts">
-        <button class="btn" data-comment>${icon('note')} Add comment</button>
+        <div class="meta">${esc(t.ip ? addrOf(t) : 'not resolved')}${t.lookup ? ' · DNS lookup of ' + esc(t.lookup) : t.port ? ' · TCP connection to port ' + t.port : ''}${t.dnsName && t.dnsName !== t.ip ? ' · ' + esc(t.dnsName) : ''}${t.host !== t.ip ? ' · typed as ' + esc(t.host) : ''}${t.group ? ' · group ' + esc(t.group) : ''}${t.off?.length ? ' · expected off ' + t.off.map(offText).join(', ') : ''} · every ${fmtInterval(intervalOf(t))} · monitored since ${fmtDate(t.added)}</div>`);
+    const redrawn = setHTML(q('[data-acts]'), `<button class="btn" data-comment>${icon('note')} Add comment</button>
         <a class="btn" data-csv>${icon('download')} Export CSV</a>
-        <button class="btn" data-pop>${icon('pop')} Open in new window</button>
+        <button class="btn hide-sm" data-pop>${icon('pop')} Open in new window</button>
         <button class="btn" data-pause>${t.paused ? icon('play') + ' Resume' : icon('pause') + ' Pause'}</button>
-        <button class="btn" data-edit>${icon('edit')} Edit target</button>
-      </div>`;
+        <button class="btn" data-edit>${icon('edit')} Edit target</button>`);
+    if (!redrawn) return;
     q('[data-comment]').onclick = () => addComment(id, now());
     q('[data-pop]').onclick = () => popOut(id);
     q('[data-pause]').onclick = () => api.patch('targets/' + id, { paused: !tgt().paused }).catch(errorToast);
@@ -87,7 +84,7 @@ export function mount(root, id) {
   function toolbar() {
     root.querySelectorAll('[data-span]').forEach(b => b.classList.toggle('on', +b.dataset.span === V.span));
     const [from, to] = range();
-    q('[data-range]').textContent = rangeText(from, to);
+    q('[data-range]').textContent = rangeText(from, to, V.span < 6 * 3600);
     q('[data-next]').disabled = live();
     const lv = q('[data-live]');
     lv.className = live() ? 'chip accent' : 'chip warn';
@@ -110,7 +107,10 @@ export function mount(root, id) {
       const res = await fetchSamples([id], from, live() ? now() : to, chartWidth());
       if (V.fetching !== key) return;
       V.data = { res: res.series[0], fetchedTo: res.to, at: Date.now() };
-    } catch (err) { errorToast(err); }
+    } catch (err) {
+      if (V.fetching !== key) return; // something newer was asked for
+      errorToast(err);
+    }
     V.fetching = false;
     draw();
   }
@@ -232,8 +232,9 @@ export function mount(root, id) {
     box.querySelector('[data-clear]').onclick = () => { V.sel = null; focusPanel(); draw(); };
     let res;
     try { res = (await fetchSamples([id], a, b, 200000)).series[0]; } catch (err) { errorToast(err); return; }
-    if (!V.sel || V.sel[0] !== a) return;
+    if (!V.sel || V.sel[0] !== a || V.sel[1] !== b) return;
     const body = box.querySelector('.card-b');
+    if (!res) { body.innerHTML = '<p class="none">No measurements in this period.</p>'; return; }
     if (res.mode !== 'raw') { body.innerHTML = '<p class="none">That period holds too many samples to analyse at once. Select a shorter one.</p>'; return; }
     const st = statsOf(res.t, res.r, 0, res.t.length);
     const got = res.r.filter(r => r >= 0).sort((x, y) => x - y);
@@ -246,7 +247,7 @@ export function mount(root, id) {
     const label = i => edges[i + 1] === Infinity ? `${edges[i]}+ ms` : `${edges[i]}–${edges[i + 1]}`;
     body.innerHTML = `<div class="kv">
         <div><div class="k">Samples</div><div class="v">${fmtNum(st.n)}</div></div>
-        <div><div class="k">Loss</div><div class="v ${st.loss > 0 ? 'warn' : ''}">${st.loss.toFixed(1)}%</div></div>
+        <div><div class="k">Loss</div><div class="v ${st.loss > 0 ? 'warn' : ''}">${lossText(st.loss)}</div></div>
         <div><div class="k">Average</div><div class="v">${fmtMs(st.avg)} ms</div></div>
         <div><div class="k">95th percentile</div><div class="v">${fmtMs(p95)} ms</div></div>
         <div><div class="k">Minimum</div><div class="v">${fmtMs(st.min)} ms</div></div>
@@ -258,7 +259,7 @@ export function mount(root, id) {
         <div class="hrow lost"><span class="lab">lost</span><span class="bar"><i style="width:${st.lost / hmax * 100}%"></i></span><span class="n">${fmtNum(st.lost)}</span></div></div>`;
   }
 
-  function events() {
+  function drawEvents() {
     const list = S.events.filter(e => e.target === id).slice(0, 30);
     const box = q('[data-events]');
     if (!list.length) { box.innerHTML = '<p class="none">No alerts for this target yet.</p>'; return; }
@@ -270,13 +271,21 @@ export function mount(root, id) {
   function comments() {
     const list = (S.st.comments || []).filter(c => !c.target || c.target === id).sort((a, b) => b.t - a.t);
     const box = q('[data-comments]');
+    // Keep what someone is typing when a new comment or setting comes in.
+    const typed = box.querySelector('input'), text = typed?.value || '', focused = typed && typed === document.activeElement;
     box.innerHTML = list.map(c => `<div class="c"><div class="when">${icon('note')} ${esc(fmtDateTime(c.t, false))}${c.target ? '' : ' · all targets'}</div>${esc(c.text)}
       <button class="btn ghost sm icon del" data-del="${c.id}" title="Delete comment">${icon('trash')}</button></div>`).join('') +
       `<form data-cform><input class="input" placeholder="Add a comment at the current time…" aria-label="Comment"><button class="btn">Add</button></form>`;
+    const field = box.querySelector('input');
+    field.value = text;
+    if (focused) field.focus();
     box.querySelector('[data-cform]').onsubmit = e => {
       e.preventDefault();
-      const inp = e.target.querySelector('input');
-      if (inp.value.trim()) api.post('comments', { target: id, t: Math.round(now()), text: inp.value.trim() }).catch(errorToast);
+      const what = field.value.trim();
+      if (!what) return;
+      field.value = '';
+      api.post('comments', { target: id, t: Math.round(now()), text: what })
+        .catch(err => { box.querySelector('input').value = what; errorToast(err); });
     };
   }
   q('[data-comments]').addEventListener('click', e => {
@@ -319,6 +328,8 @@ export function mount(root, id) {
     }
     draw();
   });
+  // A finger that turned out to scroll the page.
+  ovl.addEventListener('pointercancel', () => { V.drag = null; V.hover = null; drawHover(); });
   ovl.addEventListener('dblclick', e => {
     const t = timeAt(e.clientX);
     const iv = intervalOf(tgt()), K = settings().samplesToInclude;
@@ -363,7 +374,7 @@ export function mount(root, id) {
 
   let last = 0;
   offs.push(on('samples', batch => {
-    if (!batch.some(x => x[0] === id) || !live()) return;
+    if (document.hidden || !live() || !batch.some(x => x[0] === id)) return;
     const t = performance.now();
     if (t - last < 1000) return;
     last = t;
@@ -372,8 +383,8 @@ export function mount(root, id) {
   }));
   offs.push(on('state', () => { if (!tgt()) { location.hash = '#/'; return; } head(); comments(); draw(); }));
   offs.push(on('active', head));
-  offs.push(on('event', () => { events(); }));
-  offs.push(on('events', events));
+  offs.push(on('event', drawEvents));
+  offs.push(on('events', drawEvents));
   offs.push(on('theme', draw));
   offs.push(on('backfill', draw));
   const ro = new ResizeObserver(() => { draw(); });
@@ -382,9 +393,9 @@ export function mount(root, id) {
   api.get(`events?target=${id}&limit=100`).then(list => {
     for (const ev of list || []) if (!S.events.some(x => x.id === ev.id)) S.events.push(ev);
     S.events.sort((a, b) => b.t - a.t);
-    events();
+    drawEvents();
   }).catch(() => {});
 
-  head(); comments(); events(); focusPanel(); toolbar(); load();
+  head(); comments(); drawEvents(); focusPanel(); toolbar(); load();
   return { unmount() { offs.forEach(f => f()); ro.disconnect(); } };
 }

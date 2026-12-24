@@ -3,7 +3,7 @@
 
 import { S, on, pref, setPref, settings, now } from './store.js';
 import { api } from './api.js';
-import { fmtBytes, fmtNum, fmtDuration, fmtDateTime, fmtDate, fmtInterval, esc } from './fmt.js';
+import { fmtBytes, fmtNum, fmtDuration, fmtDateTime, fmtDate, esc } from './fmt.js';
 import { icon, modal, toast, errorToast, confirmDialog, promptDialog, themeSwitch, chime } from './ui.js';
 import { openAddTargets, openMoveToGroup, moveGroup, groupOrder } from './targets-ui.js';
 import { CHANNEL_ICON } from './alerts.js';
@@ -55,7 +55,7 @@ export function mount(root, section) {
   const savedAt = {};
 
   const row = (label, desc, ctl, key = '') => `<div class="srow"><div><div class="k">${label}</div>${desc ? `<div class="d">${desc}</div>` : ''}</div>
-    <div class="ctl">${ctl}${key ? `<span class="saved-flag ${Date.now() - (savedAt[key] || 0) < 1500 ? 'on' : ''}" data-saved="${key}">Saved</span>` : ''}</div></div>`;
+    <div class="ctl">${key ? `<span class="saved-flag ${Date.now() - (savedAt[key] || 0) < 1500 ? 'on' : ''}" data-saved="${key}" role="status">Saved</span>` : ''}${ctl}</div></div>`;
   const sw = key => `<label class="switch"><input type="checkbox" data-key="${key}" ${settings()[key] ? 'checked' : ''}><span></span></label>`;
   const num = (key, unit, { min = 0, max = 1e9, step = 1, w = 100 } = {}) =>
     `<input class="input num-in" style="width:${w}px" type="number" data-key="${key}" min="${min}" max="${max}" step="${step}" value="${settings()[key]}">${unit ? `<span class="unit">${unit}</span>` : ''}`;
@@ -178,6 +178,11 @@ export function mount(root, section) {
       .map(x => `[${x.name}="${CSS.escape(x.value)}"]`).join('');
     main.innerHTML = html;
     if (focusAt) main.querySelector(focusAt)?.focus({ preventScroll: true });
+    // A row's title names its controls, for screen readers.
+    for (const r of main.querySelectorAll('.srow')) {
+      const name = r.querySelector('.k')?.textContent;
+      for (const c of r.querySelectorAll('input, select')) if (name && !c.hidden && !c.hasAttribute('aria-label') && !c.closest('.check')) c.setAttribute('aria-label', name);
+    }
   }
 
   // ---------- Password ----------
@@ -274,7 +279,7 @@ ${p.body}`, at: Date.now(), loading: false };
     const reach = a.allDevices
       ? (addrs.length ? `On: your phone and other devices on your network open it at ${addrs.map(mono).join(' or ')}.` : 'On, but this PC has no address on a home or office network right now.')
       : 'Off: only this PC can open OmniPing. On: your phone can open it too.';
-    const firewall = 'Windows asks once whether to let OmniPing through the firewall. OmniPing has no login, so only do this on a network you trust, like at home.';
+    const firewall = 'Windows asks once whether to let OmniPing through the firewall. On a network you don’t trust, set a password first (Settings → General).';
     const wins = S.st.channels.filter(c => c.type === 'windows');
     const notes = group('Windows notifications', row('Alerts as Windows notifications',
       'Shows alerts in the corner of the screen and in the notification centre, also when no OmniPing page is open. ' +
@@ -554,7 +559,7 @@ function editChannel(ch) {
     result.innerHTML = '<p class="none">Sending…</p>';
     try {
       const r = await api.post('channels/test', collect());
-      result.innerHTML = r.ok ? `<div class="tip" style="color:var(--good)">${icon('check')}<span>Sent. Check that it arrived.</span></div>` : `<div class="tip" style="color:var(--bad)">${icon('x')}<span>${esc(r.error)}</span></div>`;
+      result.innerHTML = r.ok ? `<div class="tip" style="color:var(--good-t)">${icon('check')}<span>Sent. Check that it arrived.</span></div>` : `<div class="tip" style="color:var(--bad-t)">${icon('x')}<span>${esc(r.error)}</span></div>`;
     } catch (err) { result.innerHTML = `<p class="err-text">${esc(err.message)}</p>`; }
     e.target.disabled = false;
   });

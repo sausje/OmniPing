@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http/httptest"
 	"slices"
 	"testing"
 )
@@ -66,5 +67,49 @@ func TestParseDNSChecks(t *testing.T) {
 	}
 	if len(bad) != 2 {
 		t.Errorf("bad lines %q, want the two without a valid name", bad)
+	}
+}
+
+// Aliases can hold commas and equals signs.
+func TestParseAliases(t *testing.T) {
+	for line, want := range map[string]NewTarget{
+		"10.0.0.1 a=b":                          {Host: "10.0.0.1", Name: "a=b"},
+		"nas.lan speed=fast":                    {Host: "nas.lan", Name: "speed=fast"},
+		"192.168.1.1 Router, upstairs":          {Host: "192.168.1.1", Name: "Router, upstairs"},
+		"1.1.1.1 , Cloudflare, DNS":             {Host: "1.1.1.1", Name: "Cloudflare", Group: "DNS"},
+		`1.1.1.1, "Router, upstairs", LAN`:      {Host: "1.1.1.1", Name: "Router, upstairs", Group: "LAN"},
+		"Target 1 = 192.168.1.20 Pi":            {Host: "192.168.1.20", Name: "Pi"},
+		"Host=nas":                              {Host: "nas"},
+		"Target2=192.168.1.10:3389, Desktop":    {Host: "192.168.1.10", Name: "Desktop", Port: 3389},
+		"dns 1.1.1.1 example.com Main, 2nd=yes": {Host: "1.1.1.1", Name: "Main, 2nd=yes", Lookup: "example.com"},
+	} {
+		got, bad := parseTargets(line)
+		if len(bad) > 0 || len(got) != 1 || got[0] != want {
+			t.Errorf("%q: got %+v (bad %q), want %+v", line, got, bad, want)
+		}
+	}
+}
+
+// The list OmniPing exports comes back the same.
+func TestTargetListRoundTrip(t *testing.T) {
+	app, _ := outageApp(t)
+	list := []*Target{
+		{ID: "1", Name: "Router, upstairs", Host: "192.168.1.1", Group: "LAN"},
+		{ID: "2", Name: "a=b", Host: "nas.lan", Group: "LAN"},
+		{ID: "3", Name: "Remote desktop", Host: "192.168.1.10", Port: 3389, Group: "LAN"},
+		{ID: "4", Name: "Cloudflare", Host: "1.1.1.1", Lookup: "example.com", Group: "DNS servers"},
+		{ID: "5", Name: "v6", Host: "2001:db8::1"},
+	}
+	app.cfg.update(func(c *Config) error { c.Targets = list; return nil })
+	w := httptest.NewRecorder()
+	app.exportTargets(w, httptest.NewRequest("GET", "/api/export/targets", nil))
+	got, bad := parseTargets(w.Body.String())
+	if len(bad) > 0 || len(got) != len(list) {
+		t.Fatalf("got %d targets, bad lines %q from:\n%s", len(got), bad, w.Body)
+	}
+	for i, x := range list {
+		if want := (NewTarget{Host: x.Host, Name: x.Name, Group: x.Group, Port: x.Port, Lookup: x.Lookup}); got[i] != want {
+			t.Errorf("got %+v, want %+v", got[i], want)
+		}
 	}
 }

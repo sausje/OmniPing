@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,13 +33,20 @@ type Event struct {
 	Held string `json:"held,omitempty"`
 	// Trace is the traceroute of a "trace" event (traceroute.go).
 	Trace []TraceHop `json:"trace,omitempty"`
+	// For a "start" event, what it takes to go on with the alert after
+	// OmniPing restarts. Dropped: the alert went away without an end (its
+	// rule was edited, or pinging stopped).
+	Since   int64    `json:"since,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
+	Members []string `json:"members,omitempty"`
+	Dropped bool     `json:"dropped,omitempty"`
 }
 
 // Delivery records whether a notification reached its channel.
 type Delivery struct {
 	Channel string `json:"channel"`
 	Name    string `json:"name"`
-	State   string `json:"state"` // sending, ok, failed
+	State   string `json:"state"` // sending, retrying, ok, failed
 	Err     string `json:"err,omitempty"`
 }
 
@@ -69,6 +77,7 @@ type Alerts struct {
 
 	mu     sync.Mutex
 	states map[string]*ruleState // "rule/target"
+	since  map[string]*evidence  // by target
 	events []*Event
 	path   string
 	dirty  chan struct{}
@@ -77,9 +86,25 @@ type Alerts struct {
 
 const maxEvents = 5000
 
+// evidence tells which samples of a target its alerts go by. Pings lost
+// while it was expected to be off, or just after OmniPing's computer woke up
+// or started, say nothing about the target.
+type evidence struct {
+	last int64 // the newest sample
+	from int64 // samples before this don't count
+}
+
+const (
+	gapMin = 30_000 // no samples for this long: OmniPing itself was away
+	settle = 20_000 // then the network gets this long to come up
+	// restoreFor is how old an alert can be to go on after a restart.
+	restoreFor = 24 * 3600 * 1000
+)
+
 func newAlerts(app *App, path string) *Alerts {
-	a := &Alerts{app: app, states: map[string]*ruleState{}, path: path, dirty: make(chan struct{}, 1)}
+	a := &Alerts{app: app, states: map[string]*ruleState{}, since: map[string]*evidence{}, path: path, dirty: make(chan struct{}, 1)}
 	a.loadEvents()
+	a.restore(time.Now().UnixMilli())
 	go a.saveLoop()
 	return a
 }
@@ -124,8 +149,70 @@ func (a *Alerts) loadEvents() {
 				ev.Sent[i].State = "failed"
 				ev.Sent[i].Err = "interrupted by a restart"
 			}
+			// Versions before 1.1 wrote the address with the error, and with
+			// it the channel's token.
+			ev.Sent[i].Err = urlInError.ReplaceAllString(ev.Sent[i].Err, "")
 		}
 	}
+}
+
+var urlInError = regexp.MustCompile(`^(Get|Post|Put|parse) "[^"]*": `)
+
+// restore goes on with the alerts that were firing when OmniPing stopped, so
+// they aren't sent a second time and their end is still reported.
+func (a *Alerts) restore(now int64) {
+	rules := map[string]Rule{}
+	a.app.cfg.read(func(c *Config) {
+		for _, r := range c.Rules {
+			if r.Enabled {
+				rules[r.ID] = *r
+			}
+		}
+	})
+	for _, ev := range a.events {
+		r, ok := rules[ev.Rule]
+		target := cmp.Or(ev.Target, "*")
+		key := ev.Rule + "/" + target
+		switch ev.Kind {
+		case "end":
+			delete(a.states, key)
+		case "start":
+			delete(a.states, key)
+			if !ok || ev.Dropped || ev.Since == 0 || now-ev.T > restoreFor || r.Together != (target == "*") {
+				continue
+			}
+			if t, ok := a.app.cfg.target(ev.Target); !r.Together && (!ok || t.Paused || !r.Scope.covers(&t)) {
+				continue
+			}
+			a.states[key] = &ruleState{active: true, since: ev.Since, reason: ev.Reason, held: ev.Held, members: ev.Members, lastSent: map[int]int64{}}
+		}
+	}
+}
+
+// drop forgets the states whose key matches. An alert that was firing goes
+// away without an end, so its event is marked: after a restart it isn't
+// picked up again.
+func (a *Alerts) drop(match func(rule, target string) bool) {
+	a.mu.Lock()
+	for key, st := range a.states {
+		rule, target, _ := strings.Cut(key, "/")
+		if !match(rule, target) {
+			continue
+		}
+		delete(a.states, key)
+		if !st.active {
+			continue
+		}
+		for i := len(a.events) - 1; i >= 0; i-- {
+			if ev := a.events[i]; ev.Kind == "start" && ev.Rule == rule && cmp.Or(ev.Target, "*") == target {
+				ev.Dropped = true
+				a.save()
+				break
+			}
+		}
+	}
+	a.mu.Unlock()
+	a.app.hub.Broadcast("active", a.Active())
 }
 
 // persist writes events.jsonl now (save writes it soon). Events are encoded
@@ -195,43 +282,79 @@ func (a *Alerts) Active() []ActiveAlert {
 
 // ResetRule forgets the state of a rule (after it was edited or deleted).
 func (a *Alerts) ResetRule(ruleID string) {
-	a.mu.Lock()
-	for key := range a.states {
-		if strings.HasPrefix(key, ruleID+"/") {
-			delete(a.states, key)
-		}
-	}
-	a.mu.Unlock()
-	a.app.hub.Broadcast("active", a.Active())
+	a.drop(func(rule, _ string) bool { return rule == ruleID })
 }
 
 // ResetAll forgets every alert (when monitoring stops).
-func (a *Alerts) ResetAll() {
-	a.mu.Lock()
-	a.states = map[string]*ruleState{}
-	a.mu.Unlock()
-	a.app.hub.Broadcast("active", a.Active())
-}
+func (a *Alerts) ResetAll() { a.drop(func(_, _ string) bool { return true }) }
 
 // ResetTarget forgets the state of a target (after it was deleted).
 func (a *Alerts) ResetTarget(id string) {
 	a.mu.Lock()
-	for key := range a.states {
-		if strings.HasSuffix(key, "/"+id) {
-			delete(a.states, key)
-		}
-	}
+	delete(a.since, id)
 	a.mu.Unlock()
-	a.app.hub.Broadcast("active", a.Active())
+	a.drop(func(_, target string) bool { return target == id })
 }
 
-func (a *Alerts) condition(c Cond, id string, now int64) (bool, string) {
+// notePing keeps the evidence of a target up to date with its newest sample
+// and returns the time from which samples count.
+func (a *Alerts) notePing(t *Target, now int64, off bool) int64 {
+	gap := int64(gapMin)
+	iv := t.IntervalMs
+	if iv == 0 {
+		iv = a.app.cfg.settings().IntervalMs
+	}
+	gap = max(gap, 5*int64(iv))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := a.since[t.ID]
+	if e == nil {
+		e = &evidence{}
+		if smp := a.app.store.Last(t.ID, 2); len(smp) == 2 {
+			e.last = smp[0].T
+		}
+		a.since[t.ID] = e
+	}
+	switch {
+	case off:
+		e.from = now + 1
+	case e.last > 0 && now-e.last > gap:
+		e.from = now + settle
+	}
+	e.last = max(e.last, now)
+	return e.from
+}
+
+func (a *Alerts) evidenceFrom(id string) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e := a.since[id]; e != nil {
+		return e.from
+	}
+	return 0
+}
+
+// verdict is what the samples say about a condition or a rule. unknown:
+// there are too few that count, so nothing changes.
+type verdict int
+
+const (
+	unknown verdict = iota
+	notMet
+	isMet
+)
+
+func (a *Alerts) condition(c Cond, id string, now int64) (verdict, string) {
+	from := a.evidenceFrom(id)
+	if now < from {
+		return unknown, ""
+	}
 	switch c.Type {
 	case "loss", "latency":
 		n := max(c.Samples, 1)
 		smp := a.app.store.Last(id, n)
-		if len(smp) < n {
-			return false, ""
+		if len(smp) < n || smp[0].T < from {
+			return unknown, ""
 		}
 		lost, sum := 0, 0.0
 		for _, x := range smp {
@@ -244,13 +367,13 @@ func (a *Alerts) condition(c Cond, id string, now int64) (bool, string) {
 		if c.Type == "loss" {
 			pct := float64(lost) * 100 / float64(n)
 			if pct >= c.Value && lost > 0 {
-				return true, fmt.Sprintf("packet loss %.0f%% over the last %d samples", pct, n)
+				return isMet, fmt.Sprintf("packet loss %.0f%% over the last %d samples", pct, n)
 			}
-			return false, ""
+			return notMet, ""
 		}
 		if got := n - lost; got > 0 {
 			if avg := sum / float64(got); avg >= c.Value {
-				return true, fmt.Sprintf("average latency %s over the last %d samples", fmtMs(avg), n)
+				return isMet, fmt.Sprintf("average latency %s over the last %d samples", fmtMs(avg), n)
 			}
 		}
 	case "noreply":
@@ -259,37 +382,42 @@ func (a *Alerts) condition(c Cond, id string, now int64) (bool, string) {
 		if ref == 0 {
 			ref = first
 		}
+		if ref < from {
+			// No reply since before OmniPing was away. Long enough by now
+			// is an alert; a shorter time doesn't show it answers again.
+			if float64(now-from) < c.Value*1000 {
+				return unknown, ""
+			}
+			ref = from
+		}
 		if ref > 0 && float64(now-ref) >= c.Value*1000 {
-			return true, "no reply for " + fmtDuration(now-ref)
+			return isMet, "no reply for " + fmtDuration(now-ref)
 		}
 	}
-	return false, ""
+	return notMet, ""
 }
 
-func (a *Alerts) evaluate(r Rule, id string, now int64) (bool, string) {
-	all := r.Match == "all"
-	met, used := all, 0
+func (a *Alerts) evaluate(r Rule, id string, now int64) (verdict, string) {
+	seen := map[verdict]bool{}
 	var reasons []string
 	for _, c := range r.Conds {
 		if !c.On || c.Type == "ipchange" {
 			continue
 		}
-		used++
-		ok, why := a.condition(c, id, now)
-		if ok {
+		v, why := a.condition(c, id, now)
+		seen[v] = true
+		if v == isMet {
 			reasons = append(reasons, why)
 		}
-		if all && !ok {
-			met = false
-		}
-		if !all && ok {
-			met = true
-		}
 	}
-	if used == 0 {
-		return false, ""
+	why := strings.Join(reasons, ", ")
+	switch {
+	case seen[isMet] && (r.Match != "all" || !seen[notMet] && !seen[unknown]):
+		return isMet, why
+	case seen[notMet] && r.Match == "all" || !seen[unknown]:
+		return notMet, why
 	}
-	return met, strings.Join(reasons, ", ")
+	return unknown, why
 }
 
 // OnSample re-evaluates the rules of a target after a new sample.
@@ -301,6 +429,7 @@ func (a *Alerts) OnSample(id string, now int64) {
 	rules := a.app.cfg.rulesFor(&t)
 	changed := false
 	off := t.offAt(now)
+	a.notePing(&t, now, off)
 	// Rules that treat their targets as one go first, so the others can see
 	// whether one of them is firing.
 	for _, r := range rules {
@@ -314,7 +443,11 @@ func (a *Alerts) OnSample(id string, now int64) {
 		if r.Together || off {
 			continue
 		}
-		met, reason := a.evaluate(r, id, now)
+		v, reason := a.evaluate(r, id, now)
+		if v == unknown {
+			continue
+		}
+		met := v == isMet
 		key := r.ID + "/" + id
 		a.mu.Lock()
 		st := a.state(key)
@@ -434,7 +567,7 @@ func (a *Alerts) onGroupSample(r Rule, id string, now int64) bool {
 	if len(members) == 0 {
 		return false
 	}
-	met, first := true, ""
+	met, unsure, first := true, false, ""
 	names := make([]string, len(members))
 	ids := make([]string, len(members))
 	for i, m := range members {
@@ -442,12 +575,18 @@ func (a *Alerts) onGroupSample(r Rule, id string, now int64) bool {
 		if !met {
 			continue
 		}
-		ok, why := a.evaluate(r, m.ID, now)
-		if !ok {
+		v, why := a.evaluate(r, m.ID, now)
+		switch {
+		case v == notMet:
 			met = false
-		} else if first == "" {
+		case v == unknown:
+			unsure = true
+		case first == "":
 			first = firstReason(why)
 		}
+	}
+	if met && unsure {
+		return false
 	}
 	reason := joinNames(names) + ": " + first
 	group := Target{Name: joinNames(names)}
@@ -552,7 +691,7 @@ func (a *Alerts) message(r Rule, t Target, kind, reason string, since, now int64
 		body = fmt.Sprintf("%s. Rule “%s”, %s.", reason, r.Name, when)
 	case r.Together && kind == "each":
 		title = "Still: " + r.Name
-		body = fmt.Sprintf("%s, since %s.", reason, fmtDuration(now-since)+" ago")
+		body = fmt.Sprintf("%s. It started %s ago.", reason, fmtDuration(now-since))
 	case r.Together && kind == "end":
 		title = "Over: " + r.Name
 		body = fmt.Sprintf("%s lasted %s, from %s to %s. Everything answers again.", r.Name, fmtDuration(now-since), fmtClock(since, now, format), fmtClock(now, now, format))
@@ -567,7 +706,7 @@ func (a *Alerts) message(r Rule, t Target, kind, reason string, since, now int64
 		body = fmt.Sprintf("%s: %s. Rule “%s”, %s.", where, reason, r.Name, when)
 	case kind == "each":
 		title = fmt.Sprintf("%s: still %s", name, firstReason(reason))
-		body = fmt.Sprintf("%s: %s, since %s.", where, reason, fmtDuration(now-since)+" ago")
+		body = fmt.Sprintf("%s: %s. It started %s ago.", where, reason, fmtDuration(now-since))
 	case kind == "end":
 		title = fmt.Sprintf("%s is OK again", name)
 		body = fmt.Sprintf("%s recovered after %s. Rule “%s”, %s.", where, fmtDuration(now-since), r.Name, when)
@@ -622,6 +761,14 @@ func (a *Alerts) fire(r Rule, t Target, kind, reason string, since, now int64, a
 	ev := &Event{
 		ID: newID(), T: now, Kind: kind, Rule: r.ID, RuleName: r.Name,
 		Target: t.ID, TargetName: t.Name, Title: title, Text: body, Held: held,
+	}
+	if kind == "start" {
+		ev.Since, ev.Reason = since, reason
+		if r.Together {
+			a.mu.Lock()
+			ev.Members = a.state(r.ID + "/*").members
+			a.mu.Unlock()
+		}
 	}
 	if held != "" {
 		acts = nil
@@ -678,6 +825,7 @@ func (ev *Event) clone() Event {
 	cp := *ev
 	cp.Sent = slices.Clone(ev.Sent)
 	cp.Trace = slices.Clone(ev.Trace)
+	cp.Since, cp.Reason, cp.Members, cp.Dropped = 0, "", nil, false // only for restore
 	return cp
 }
 

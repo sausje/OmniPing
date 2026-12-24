@@ -386,7 +386,7 @@ func (cs *configStore) save() error {
 	if err != nil {
 		return err
 	}
-	if old, err := os.ReadFile(cs.path); err == nil && len(old) > 0 {
+	if old, err := os.ReadFile(cs.path); err == nil && json.Valid(old) {
 		os.WriteFile(cs.path+".bak", old, 0o644)
 	}
 	return os.Rename(tmp, cs.path)

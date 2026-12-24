@@ -63,7 +63,7 @@ export class Timelines {
     for (const t of targets) {
       const root = el(`<div class="tl ${t.id === selected ? 'sel' : ''}" data-id="${t.id}" style="height:${height || settings().timelineHeight}px">
         <div class="tl-label" title="${esc(t.name)} (${esc(addrOf(t))})">
-          <div class="n"><span class="sd"></span><span>${esc(t.name)}</span></div>
+          <div class="n"><span class="sd"></span><span class="nm">${esc(t.name)}</span><span class="ls" title="Packet loss over the time this graph shows"></span></div>
           <div class="s"></div>
           <div class="tools">
             <button data-act="hide" title="Hide this timeline graph">${icon('eyeOff')}</button>
@@ -74,7 +74,7 @@ export class Timelines {
         <div class="tl-graph"><canvas class="base"></canvas><canvas class="ovl"></canvas></div>
       </div>`);
       container.append(root);
-      const row = { id: t.id, root, base: root.querySelector('.base'), ovl: root.querySelector('.ovl'), label: root.querySelector('.s'), dot: root.querySelector('.sd'), graph: root.querySelector('.tl-graph'), visible: true, stale: true };
+      const row = { id: t.id, root, base: root.querySelector('.base'), ovl: root.querySelector('.ovl'), label: root.querySelector('.s'), loss: root.querySelector('.ls'), dot: root.querySelector('.sd'), graph: root.querySelector('.tl-graph'), visible: true, stale: true };
       this.rows.push(row);
       this.io.observe(root);
       this.wire(row);
@@ -290,7 +290,10 @@ export class Timelines {
           comments: comments.filter(c => !c.target || c.target === t.id),
           off: offRanges(t, from, to),
         });
-        row.label.textContent = labelText(t, row.src, from, to);
+        const lab = labelOf(t, row.src, from, to);
+        row.label.textContent = lab.text;
+        row.loss.textContent = lab.loss == null ? '' : lossText(lab.loss) + ' loss';
+        row.loss.className = 'ls ' + (lab.loss >= 20 ? 'bad' : lab.loss > 0 ? 'warn' : '');
         if (this.o.levelFor) row.dot.className = 'sd ' + this.o.levelFor(t.id);
       }
       if (this.axis) drawAxis(this.axis, from, to, this.cursor, this.live());
@@ -314,8 +317,14 @@ export class Timelines {
   }
 }
 
-/** "1.1.1.1 · avg 8.9 ms · 0.4% loss" over what the graph shows. */
-function labelText(t, src, from, to) {
+/** Packet loss in percent, without calling a little nothing: 0%, 0.04%, 12.5%. */
+export function lossText(v) {
+  if (v > 0 && v < 0.01) return '<0.01%';
+  return +v.toFixed(v < 1 ? 2 : 1) + '%';
+}
+
+/** "1.1.1.1 · avg 8.9 ms" and the packet loss, over what the graph shows. */
+function labelOf(t, src, from, to) {
   let n = 0, lost = 0, sum = 0, got = 0;
   if (src.b) {
     const b = src.b;
@@ -333,12 +342,12 @@ function labelText(t, src, from, to) {
     if (sg.r[i] < 0) lost++; else { got++; sum += sg.r[i]; }
   }
   const addr = addrOf(t);
-  if (!n) return `${addr} · no samples here`;
-  return `${addr} · avg ${got ? fmtMs(sum / got) + ' ms' : '—'} · ${(lost * 100 / n).toFixed(1)}% loss`;
+  if (!n) return { text: `${addr} · no samples here`, loss: null };
+  return { text: got ? `${addr} · avg ${fmtMs(sum / got)} ms` : `${addr} · no reply`, loss: lost * 100 / n };
 }
 
 /** Text for the "sample set" line. */
-export function rangeText(from, to) {
-  if (new Date(from).toDateString() === new Date(to).toDateString()) return `${fmtDateTime(from)} – ${fmtTime(to)}`;
-  return `${fmtDateTime(from)} – ${fmtDateTime(to)}`;
+export function rangeText(from, to, secs = true) {
+  if (new Date(from).toDateString() === new Date(to).toDateString()) return `${fmtDateTime(from, secs)} – ${fmtTime(to, secs)}`;
+  return `${fmtDateTime(from, secs)} – ${fmtDateTime(to, secs)}`;
 }

@@ -19,7 +19,11 @@ func webServer(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return noCache(http.FileServer(http.FS(sub)))
+	h, err := pageFiles(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 func TestPageFilesExist(t *testing.T) {

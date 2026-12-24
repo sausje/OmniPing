@@ -95,8 +95,14 @@ const errNotLocal = "These settings can only be changed on the computer OmniPing
 
 // isLocal tells whether r comes from the computer OmniPing runs on. The
 // address the browser asked for must be this computer too, so a web page
-// whose name points at 127.0.0.1 (DNS rebinding) doesn't count.
+// whose name points at 127.0.0.1 (DNS rebinding) doesn't count. Neither does
+// what a reverse proxy on this computer passes on for someone else.
 func isLocal(r *http.Request) bool {
+	for _, h := range []string{"X-Forwarded-For", "Forwarded", "X-Real-Ip", "Cf-Connecting-Ip"} {
+		if r.Header.Get(h) != "" {
+			return false
+		}
+	}
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil || !ap.Addr().Unmap().IsLoopback() {
 		return false

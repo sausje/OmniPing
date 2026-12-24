@@ -42,6 +42,7 @@ export const ICONS = {
   back: svg('<path d="M10 3 5 8l5 5"/>'),
   next: svg('<path d="M6 3l5 5-5 5"/>'),
   live: svg('<circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M4.5 4.5a5 5 0 0 0 0 7M11.5 4.5a5 5 0 0 1 0 7"/>'),
+  mouse: svg('<rect x="4" y="1.5" width="8" height="13" rx="4"/><path d="M8 4v2.5"/>'),
   menu: svg('<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>'),
   tag: svg('<path d="M1.5 8.5V2.5h6l7 7-6 6z"/><circle cx="5" cy="5.5" r="1"/>'),
 };
@@ -59,8 +60,17 @@ export function el(html) {
   return t.content.firstElementChild;
 }
 
-let openModals = 0;
-export function modalOpen() { return openModals > 0; }
+/** Fill an element, but only when its contents change: replacing a button
+ * between mouse down and mouse up swallows the click. Tells whether it did. */
+export function setHTML(node, html) {
+  if (node._html === html) return false;
+  node._html = html;
+  node.innerHTML = html;
+  return true;
+}
+
+const modals = []; // open dialogs, the newest last
+export function modalOpen() { return modals.length > 0; }
 
 /** A dialog. body and footer are HTML strings or elements. */
 export function modal({ title, body = '', footer = '', size = '', tabs = '', onClose }) {
@@ -70,15 +80,20 @@ export function modal({ title, body = '', footer = '', size = '', tabs = '', onC
   const b = root.querySelector('.modal-b'), f = root.querySelector('.modal-f');
   if (typeof body === 'string') b.innerHTML = body; else b.append(body);
   if (f) { if (typeof footer === 'string') f.innerHTML = footer; else f.append(footer); if (!footer) f.remove(); }
+  const app = document.getElementById('app'), before = document.activeElement;
   let closed = false;
   const close = () => {
     if (closed) return;
-    closed = true; openModals--;
+    closed = true;
+    modals.splice(modals.indexOf(root), 1);
     root.remove();
     document.removeEventListener('keydown', onKey);
+    if (!modals.length) app.inert = false;
+    if (before && before.isConnected) before.focus({ preventScroll: true });
     onClose && onClose();
   };
-  const onKey = e => { if (e.key === 'Escape') close(); };
+  // Escape closes the newest dialog, or the menu on top of it.
+  const onKey = e => { if (e.key === 'Escape' && !menuEl && modals.at(-1) === root) { e.stopImmediatePropagation(); close(); } };
   root.addEventListener('mousedown', e => { if (e.target === root) root._down = true; });
   root.addEventListener('click', e => {
     if ((e.target === root && root._down) || e.target.closest('[data-close]')) close();
@@ -86,7 +101,8 @@ export function modal({ title, body = '', footer = '', size = '', tabs = '', onC
   });
   document.addEventListener('keydown', onKey);
   document.body.append(root);
-  openModals++;
+  modals.push(root);
+  app.inert = true;
   const first = root.querySelector('[autofocus]') || root.querySelector('.modal-b input, .modal-b textarea, .modal-b select');
   if (first) setTimeout(() => first.focus(), 30);
   return { root, body: b, foot: root.querySelector('.modal-f'), close };
@@ -141,12 +157,18 @@ export function toast(title, body = '', { kind = 'info', timeout = 6000, onClick
 
 export function errorToast(err) { toast('Something went wrong', err.message || String(err), { kind: 'bad', timeout: 8000 }); }
 
-let menuEl = null;
-export function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+let menuEl = null, menuBefore = null;
+export function closeMenu() {
+  if (!menuEl) return;
+  menuEl.remove(); menuEl = null;
+  if (menuBefore && menuBefore.isConnected) menuBefore.focus({ preventScroll: true });
+}
+export function menuOpen() { return !!menuEl; }
 /** Right-click menu. items: { label, icon, check, danger, action } or '-' */
 export function contextMenu(x, y, { header = '', items = [] }) {
   closeMenu();
-  const m = el(`<div class="menu" role="menu">${header}</div>`);
+  const m = el(`<div class="menu" role="menu" tabindex="-1">${header}</div>`);
+  menuBefore = document.activeElement;
   for (const it of items) {
     if (it === '-') { m.append(el('<hr>')); continue; }
     const b = el(`<button role="menuitem" class="${it.danger ? 'danger' : ''}"><span class="ck">${it.check === true ? '✓' : ''}</span>${it.icon ? icon(it.icon) : ''}<span>${esc(it.label)}</span></button>`);
@@ -156,9 +178,17 @@ export function contextMenu(x, y, { header = '', items = [] }) {
   }
   document.body.append(m);
   const r = m.getBoundingClientRect();
-  m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
-  m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   menuEl = m;
+  m.focus({ preventScroll: true });
+  m.addEventListener('keydown', e => {
+    const list = [...m.querySelectorAll('button')], i = list.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i < 0 ? list.length - 1 : i - 1, Home: 0, End: list.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    list[(to + list.length) % list.length].focus();
+  });
 }
 document.addEventListener('mousedown', e => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });

@@ -93,7 +93,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	fmt.Fprint(w, "retry: 3000\n\n")
-	w.Write(frame("hello", map[string]any{"now": time.Now().UnixMilli()}))
+	w.Write(frame("hello", map[string]any{"now": time.Now().UnixMilli(), "version": version}))
 	fl.Flush()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()

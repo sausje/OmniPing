@@ -36,5 +36,5 @@ A ping that gets no answer within the timeout counts as lost. The default is 200
 ## Looking at the results
 
 - **Timelines.** The wheel scrolls through time, Ctrl + wheel zooms, Shift + wheel scrolls the list. Double-click a moment to see the table as it was then. Shift + drag across a timeline to inspect that period: its numbers, a bigger graph, and which other hosts lost pings then. Click a red mark to see what happened at that moment.
-- **History.** Open a target for its history, from 15 minutes to 30 days. Drag across the chart to get statistics and a histogram for that period, pin comments to the timeline, or export it as CSV.
+- **History.** Open a target for its history, from 15 minutes to 30 days. Drag across the chart to get statistics and a histogram for that period, pin comments to the timeline, or export it as CSV. The CSV has a line per ping; for days that only have one-minute summaries left, a line per minute.
 - **Report.** The report page covers any period: uptime, packet loss, every outage with its start and length, the outages that hit every host at once, and the hours when problems come back. Leave out hosts that would skew it, like a PC that is off at night. Print it, save it as PDF, or export it as CSV.
