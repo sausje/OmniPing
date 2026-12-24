@@ -75,7 +75,7 @@ async function main() {
   const st = await api('GET', 'api/state');
   const target = st.targets[0]?.id, rule = st.rules?.[0]?.id;
 
-  const routes = ['#/', '#/timelines', `#/target/${target}`, `#/pop/${target}`, '#/alerts', ...(rule ? [`#/alerts/${rule}`] : []), '#/report',
+  const routes = ['#/', '#/timelines', `#/target/${target}`, `#/pop/${target}`, '#/alerts', '#/alerts/rules', ...(rule ? [`#/alerts/${rule}`] : []), '#/report',
     ...['general', 'display', 'packet', 'storage', 'notifications', 'data', 'computer', 'about'].map(s => `#/settings/${s}`)];
 
   procs.push(spawn(findBrowser(), ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -100,7 +100,7 @@ async function main() {
 
   const failures = [];
   // Every page in the classic layout; in the new one those that differ.
-  const newRoutes = ['#/', `#/target/${target}`, '#/alerts', '#/report', '#/settings/display'];
+  const newRoutes = ['#/', `#/target/${target}`, '#/alerts', '#/alerts/rules', '#/report', '#/settings/display'];
   const sizes = [['desktop', 1440, 900, false], ['phone', 390, 844, true]];
   const runs = [['classic', routes], ['new', newRoutes]].flatMap(([layout, list]) => sizes.map(s => [layout, list, ...s]));
   let opened = 0;

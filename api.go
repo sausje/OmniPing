@@ -175,6 +175,8 @@ func (a *App) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /metrics", a.serveMetrics)
 	mux.HandleFunc("POST /api/import/config", a.importConfig)
 	mux.HandleFunc("GET /api/report", zipJSON(a.getReport))
+	mux.HandleFunc("GET /api/incidents", zipJSON(a.getIncidents))
+	mux.HandleFunc("POST /api/rules/preview", a.previewRule)
 	mux.HandleFunc("GET /login", a.login)
 	mux.HandleFunc("POST /login", a.login)
 	mux.HandleFunc("GET /api/auth", a.getAuth)
@@ -649,6 +651,23 @@ func (a *App) getEvents(w http.ResponseWriter, r *http.Request) {
 var condTypes = []string{"loss", "latency", "noreply", "ipchange"}
 var whenTypes = []string{"start", "each", "end", "ok"}
 
+// maxConds is more than the page can make: it has one of each type.
+const maxConds = 16
+
+// clean puts what the page sent within bounds.
+func (rule *Rule) clean() {
+	if rule.Match != "all" {
+		rule.Match = "any"
+	}
+	rule.Conds = slices.DeleteFunc(rule.Conds, func(c Cond) bool { return !slices.Contains(condTypes, c.Type) })
+	rule.Conds = rule.Conds[:min(len(rule.Conds), maxConds)]
+	for i := range rule.Conds {
+		c := &rule.Conds[i]
+		c.Samples = clamp(c.Samples, 1, 100_000)
+		c.Value = max(c.Value, 0)
+	}
+}
+
 func (a *App) saveRule(w http.ResponseWriter, r *http.Request) {
 	var rule Rule
 	if err := readJSON(r, &rule); err != nil {
@@ -664,15 +683,7 @@ func (a *App) saveRule(w http.ResponseWriter, r *http.Request) {
 	if rule.Name == "" {
 		rule.Name = "Alert"
 	}
-	if rule.Match != "all" {
-		rule.Match = "any"
-	}
-	rule.Conds = slices.DeleteFunc(rule.Conds, func(c Cond) bool { return !slices.Contains(condTypes, c.Type) })
-	for i := range rule.Conds {
-		c := &rule.Conds[i]
-		c.Samples = clamp(c.Samples, 1, 100_000)
-		c.Value = max(c.Value, 0)
-	}
+	rule.clean()
 	var chans []string
 	a.cfg.read(func(c *Config) {
 		for _, ch := range c.Channels {

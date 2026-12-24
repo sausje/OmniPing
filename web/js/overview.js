@@ -2,7 +2,7 @@
 // timeline, a sentence that says how things are, a strip of the last week that
 // moves the whole screen through time, and a host's details beside the list.
 
-import { S, on, settings, intervalOf, lastStats, level, now, ensureLive, addrOf, offRanges } from './store.js';
+import { S, on, settings, intervalOf, lastStats, level, now, pref, setPref, ensureLive, addrOf, offRanges } from './store.js';
 import { api, fetchSamples } from './api.js';
 import { drawGraph, drawCursor, valueAt, lossAt, setup, pal, ticks, tickLabel, tickStep } from './graphs.js';
 import { fmtMs, fmtInterval, fmtWhen, fmtDateTime, esc } from './fmt.js';
@@ -15,6 +15,15 @@ import { liveHeadline, pastHeadline } from './headline.js';
 
 const WEEK = 7 * 86400e3;
 const view = { end: null, open: null }; // kept while another page is shown
+
+/** Have the monitor show the time from a to b, with one host's details open. */
+export function showMoment(a, b, ongoing, id) {
+  const pad = Math.max(60e3, b - a), want = (b - a + 2 * pad) / 1000;
+  setPref('span', (SPANS.find(([s]) => s >= want) || SPANS.at(-1))[0]);
+  const span = pref('span', 300) * 1000, end = (a + b) / 2 + span / 2;
+  view.end = ongoing || end >= now() - 1000 ? null : end;
+  view.open = id;
+}
 
 export function mount(root) {
   const offs = [];

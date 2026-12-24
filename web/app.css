@@ -866,3 +866,45 @@ table.acts { width: 100%; border-collapse: collapse; min-width: 640px; }
   .lay-pick { grid-template-columns: minmax(0, 1fr); }
 }
 @media (min-width: 1101px) and (max-width: 1650px) { #app.new .al-layout { grid-template-columns: 220px minmax(0, 1fr) 260px; } #app.new .al-main { padding: 18px 20px 32px; } }
+
+/* ---------- alerts: incidents and rules ---------- */
+.al-tabs { display: flex; gap: 4px; padding: 0 20px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
+.al-tabs a { padding: 11px 12px 9px; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--muted); text-decoration: none; font-weight: 500; }
+.al-tabs a:hover { color: var(--fg); }
+.al-tabs a.on { color: var(--fg); border-color: var(--accent); }
+.inc-page { max-width: 1080px; gap: 14px; }
+.inc-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.inc-top > div:first-child { flex: 1; min-width: 240px; }
+.inc-top h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -.015em; }
+.inc-top p { margin: 3px 0 0; }
+.inc-top .seg button { height: 32px; font-family: var(--sans); font-size: 13px; }
+.inc-strip { width: 100%; height: 66px; display: block; }
+.inc { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; gap: 4px 20px; padding: 16px 0; border-top: 1px solid var(--line); }
+.inc-when { display: grid; align-content: start; gap: 1px; color: var(--muted); }
+.inc-when b { font-weight: 500; font-size: 14px; color: var(--fg); }
+.inc h2 { margin: 0 0 3px; font-size: 16px; font-weight: 600; }
+.inc h2 button { padding: 0; border: 0; background: none; font: inherit; text-align: left; }
+.inc h2 button:hover { text-decoration: underline; }
+.inc p { margin: 0 0 3px; font-size: 13.5px; line-height: 1.5; max-width: 74ch; }
+.inc-hosts { display: flex; gap: 3px; margin: 8px 0 4px; max-width: 420px; }
+.inc-hosts i { flex: 1; height: 8px; border-radius: 2px; background: var(--panel-3); }
+.inc-hosts i.hit { background: var(--loss); }
+.inc-long { display: grid; justify-items: end; align-content: start; gap: 2px; text-align: right; font-size: 12.5px; }
+.inc-long b { font-size: 16px; font-weight: 500; white-space: nowrap; }
+.inc-long .btn { margin-top: 8px; }
+.inc.on .inc-long b, .inc.on h2 { color: var(--bad-t); }
+.pv-b { padding: 12px 16px 14px; }
+.pv-b.busy { opacity: .5; }
+.pv-b canvas { width: 100%; height: 52px; display: block; }
+.pv-b p { margin: 8px 0 0; font-size: 13px; }
+.pv .sec-h b { font-weight: 500; }
+@media (max-width: 760px) {
+  .al-tabs { padding: 0 8px; }
+  .al-tabs a { flex: 1; text-align: center; padding: 12px 8px 10px; }
+  .inc-top h1 { font-size: 20px; }
+  .inc { grid-template-columns: minmax(0, 1fr) auto; }
+  .inc-when { grid-column: 1; display: flex; gap: 7px; align-items: baseline; }
+  .inc-long { grid-column: 2; }
+  .inc-long .btn { display: none; }
+  .inc-what { grid-column: 1 / -1; }
+}

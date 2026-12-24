@@ -1,5 +1,13 @@
 # Alerts and notifications
 
+The Alerts page has your rules, and next to them what they sent lately. Two extra parts can be turned on or off per browser under **Settings → Display → Alerts page**: a tab with incidents, and a preview of what a rule would have done. They start on in the new layout and off in the classic one.
+
+## Incidents
+
+An incident is one problem, however many hosts it hit. The list covers the last 24 hours, 7 or 30 days and comes from the measurements, so an outage no rule noticed is in it too. Each one says when it was and how long it lasted, which hosts went silent, what the pings say about where it was (a router that kept answering while the internet didn't points at the line or the provider), and which channels got a message.
+
+A host has to be silent for 10 seconds to count, unless an alert fired. Hosts that go down within a minute of each other are one incident, and so is a single host that keeps going off and on. Click an incident to look at that time closely.
+
 ## Alert rules
 
 A rule has conditions and actions. The conditions are packet loss, average latency, no reply for a while, or a changed address. Each action picks a notification channel and when to send: when the alert starts, on every sample while it lasts, when it ends, or while all is well.
@@ -7,6 +15,8 @@ A rule has conditions and actions. The conditions are packet loss, average laten
 A rule watches all targets, or the targets and groups you pick. Under **Except** you leave some out, like a PC that is off at night.
 
 Alerts go by what OmniPing measured itself. After its computer slept or OmniPing was stopped, the network first gets 20 seconds to come up, and pings lost while a target was expected to be off don't count. An alert that was firing when OmniPing restarted goes on where it left off.
+
+With the preview on, **The last 7 days** below the conditions shows what the rule would have done with the pings of the past week, and follows while you change it. It counts the way the real alerts do: other outage rules hold alerts back, and expected-off times don't count.
 
 ## Outage rules
 
