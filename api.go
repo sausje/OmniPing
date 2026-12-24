@@ -651,12 +651,16 @@ func (a *App) getEvents(w http.ResponseWriter, r *http.Request) {
 var condTypes = []string{"loss", "latency", "noreply", "ipchange"}
 var whenTypes = []string{"start", "each", "end", "ok"}
 
+// maxConds is more than the page can make: it has one of each type.
+const maxConds = 16
+
 // clean puts what the page sent within bounds.
 func (rule *Rule) clean() {
 	if rule.Match != "all" {
 		rule.Match = "any"
 	}
 	rule.Conds = slices.DeleteFunc(rule.Conds, func(c Cond) bool { return !slices.Contains(condTypes, c.Type) })
+	rule.Conds = rule.Conds[:min(len(rule.Conds), maxConds)]
 	for i := range rule.Conds {
 		c := &rule.Conds[i]
 		c.Samples = clamp(c.Samples, 1, 100_000)

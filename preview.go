@@ -45,26 +45,28 @@ type change struct {
 	id   int // index of the target
 }
 
-// window counts over the last n samples.
+// window counts over the last size samples. It grows as they come in, so a
+// large size costs nothing without that many samples.
 type window struct {
+	size int
 	r    []float32
-	i, n int
+	i    int // the oldest sample, once the window is full
 	lost int
 	sum  float64
 }
 
 func (w *window) push(r float32) {
-	if w.n == len(w.r) {
+	if len(w.r) < w.size {
+		w.r = append(w.r, r)
+	} else {
 		if old := w.r[w.i]; old < 0 {
 			w.lost--
 		} else {
 			w.sum -= float64(old)
 		}
-	} else {
-		w.n++
+		w.r[w.i] = r
+		w.i = (w.i + 1) % w.size
 	}
-	w.r[w.i] = r
-	w.i = (w.i + 1) % len(w.r)
 	if r < 0 {
 		w.lost++
 	} else {
@@ -72,12 +74,12 @@ func (w *window) push(r float32) {
 	}
 }
 
-func (w *window) reset() { w.i, w.n, w.lost, w.sum = 0, 0, 0, 0 }
+func (w *window) reset() { w.r, w.i, w.lost, w.sum = w.r[:0], 0, 0, 0 }
 
 // ruleRun follows the conditions of one rule for one target.
 type ruleRun struct {
 	conds    []Cond
-	wins     []window // per condition; empty for "no reply"
+	wins     []window // per condition; unused for "no reply"
 	all      bool
 	gap      int64
 	last     int64 // newest sample
@@ -95,11 +97,7 @@ func newRuleRun(r Rule, interval int64) *ruleRun {
 		if !c.On || c.Type == "ipchange" {
 			continue
 		}
-		w := window{}
-		if c.Type != "noreply" {
-			w.r = make([]float32, max(c.Samples, 1))
-		}
-		x.conds, x.wins = append(x.conds, c), append(x.wins, w)
+		x.conds, x.wins = append(x.conds, c), append(x.wins, window{size: max(c.Samples, 1)})
 	}
 	return x
 }
@@ -139,8 +137,8 @@ func (x *ruleRun) sample(s history.Sample, off bool) verdict {
 			}
 		} else {
 			w.push(s.R)
-			switch n := len(w.r); {
-			case w.n < n:
+			switch n := w.size; {
+			case len(w.r) < n:
 				v = unknown
 			case c.Type == "loss":
 				if w.lost > 0 && float64(w.lost)*100/float64(n) >= c.Value {

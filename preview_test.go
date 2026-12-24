@@ -111,3 +111,15 @@ func TestPreviewMatchesLiveAlerts(t *testing.T) {
 		t.Errorf("only %d alerts to compare; the made-up pings are too quiet", total)
 	}
 }
+
+// A request can't ask for more work than a rule from the page would.
+func TestRuleIsKeptWithinBounds(t *testing.T) {
+	r := Rule{Conds: slices.Repeat([]Cond{{Type: "loss", On: true, Samples: 1 << 40}}, 1000)}
+	r.clean()
+	if len(r.Conds) != maxConds || r.Conds[0].Samples != 100_000 {
+		t.Errorf("%d conditions over %d samples", len(r.Conds), r.Conds[0].Samples)
+	}
+	if x := newRuleRun(r, 1000); cap(x.wins[0].r) != 0 {
+		t.Error("room for samples that aren't there")
+	}
+}
