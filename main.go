@@ -47,6 +47,9 @@ type App struct {
 	notifier  *Notifier
 	disc      *Discovery
 	diskBytes atomic.Int64
+	// incidentLast is the newest answer of /api/incidents.
+	incidentMu   sync.Mutex
+	incidentLast incidentCache
 	// allowScripts enables the "Run a script" channel. It is off unless
 	// OMNIPING_ALLOW_SCRIPTS is set, because the page has no login and the
 	// channel runs any command on the server.

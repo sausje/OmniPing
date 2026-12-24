@@ -5,6 +5,8 @@ import { S, on, now, addrOf, lastStats, level, settings } from './store.js';
 import { api } from './api.js';
 import { fmtWhen, fmtDuration, fmtMs, esc } from './fmt.js';
 import { icon, confirmDialog, toast, errorToast } from './ui.js';
+import * as incidents from './incidents.js';
+import { rulePreview } from './preview.js';
 
 const COND_DEFAULTS = {
   loss: { type: 'loss', on: false, value: 20, samples: 30 },
@@ -67,7 +69,15 @@ function scopeTargets(scope, withExceptions = true) {
   return inc.filter(t => !xt.includes(t.id) && !(t.group && xg.includes(t.group)));
 }
 
+/** The alerts page: what happened, and the rules. */
 export function mount(root, arg, arg2) {
+  const rules = !!arg;
+  root.innerHTML = `<nav class="al-tabs" aria-label="Alerts"><a href="#/alerts" class="${rules ? '' : 'on'}">Incidents</a><a href="#/alerts/rules" class="${rules ? 'on' : ''}">Rules</a></nav><div class="view" data-tab></div>`;
+  const tab = root.querySelector('[data-tab]');
+  return rules ? mountRules(tab, arg === 'rules' ? null : arg, arg2) : incidents.mount(tab);
+}
+
+function mountRules(root, arg, arg2) {
   const offs = [];
   let draft = null, dirty = false, selected = null;
 
@@ -143,6 +153,8 @@ export function mount(root, arg, arg2) {
         ${condRow('ipchange', `The address behind a name changes <span class="chip">dynamic DNS</span>`)}
       </section>
 
+      <section class="sec pv" data-preview></section>
+
       <section class="sec">
         <div class="sec-h"><h3>Actions</h3><span class="muted">Each action picks when it runs: when the alert starts, on every sample while it lasts, when it ends, or on every sample while all is well.</span></div>
         <div class="acts-wrap"><table class="acts">
@@ -183,7 +195,10 @@ export function mount(root, arg, arg2) {
           <label for="msg-end">When it ends</label><textarea class="input" id="msg-end" data-message-end rows="2" placeholder="${d.together ? '{rule} lasted {duration}, from {since} to {until}.' : '{target} recovered after {duration}.'}">${esc(d.messageEnd)}</textarea>
           <div class="dim" style="font-size:12px">Placeholders: {target} {ip} {host} {group} {rule} {state} {reason} {time} {duration} {since} {until}</div></div>
       </section>`;
+    preview.show(q('[data-preview]'), toSave());
   }
+  const preview = rulePreview();
+  const toSave = () => ({ ...draft, conds: draft.conds.map(c => ({ ...c, value: +c.value || 0, samples: Math.max(1, +c.samples || 1) })) });
 
   function feed() {
     const box = q('[data-feed]');
@@ -250,7 +265,7 @@ export function mount(root, arg, arg2) {
     if (e.target.closest('[data-dup]')) { const copy = normalize(draft); copy.id = ''; copy.name += ' (copy)'; draft = copy; selected = null; dirty = true; list(); editor(); return; }
     if (e.target.closest('[data-del]')) {
       if (!(await confirmDialog(`Delete the rule “${draft.name}”? Its past alerts stay in the activity feed.`, { title: 'Delete rule', ok: 'Delete', danger: true }))) return;
-      try { await api.del('rules/' + draft.id); dirty = false; location.hash = '#/alerts'; pick(null); } catch (err) { errorToast(err); }
+      try { await api.del('rules/' + draft.id); dirty = false; location.hash = '#/alerts/rules'; pick(null); } catch (err) { errorToast(err); }
       return;
     }
     if (e.target.closest('[data-test]')) {
@@ -259,7 +274,7 @@ export function mount(root, arg, arg2) {
     }
     if (e.target.closest('[data-save]')) {
       try {
-        const body = { ...draft, conds: draft.conds.map(c => ({ ...c, value: +c.value || 0, samples: Math.max(1, +c.samples || 1) })) };
+        const body = toSave();
         const saved = draft.id ? await api.put('rules/' + draft.id, body) : await api.post('rules', body);
         dirty = false;
         toast('Rule saved', saved.name, { kind: 'good', timeout: 2500 });
@@ -274,7 +289,7 @@ export function mount(root, arg, arg2) {
     if (t.matches('[data-name]')) { draft.name = t.value; touched(); list(); return; }
     if (t.matches('[data-message]')) { draft.message = t.value; touched(); return; }
     if (t.matches('[data-message-end]')) { draft.messageEnd = t.value; touched(); return; }
-    if (t.matches('[data-cond]')) { draft.conds.find(c => c.type === t.dataset.cond)[t.dataset.key] = t.value; touched(); return; }
+    if (t.matches('[data-cond]')) { draft.conds.find(c => c.type === t.dataset.cond)[t.dataset.key] = t.value; touched(); preview.show(q('[data-preview]'), toSave()); return; }
     if (t.matches('[data-act-rep]')) { draft.actions[+t.dataset.actRep].repeatMin = +t.value || 0; touched(); }
   });
   root.addEventListener('change', e => {
@@ -310,7 +325,7 @@ export function mount(root, arg, arg2) {
   feed();
   // A new rule nobody touched yet can go without asking.
   const fresh = draft && !draft.id ? JSON.stringify(draft) : '';
-  return { unmount() { offs.forEach(f => f()); }, unsaved: () => dirty && !!draft && JSON.stringify(draft) !== fresh };
+  return { unmount() { offs.forEach(f => f()); preview.stop(); }, unsaved: () => dirty && !!draft && JSON.stringify(draft) !== fresh };
 }
 
 /** A traceroute from the alert history: its verdict, and the hops to open. */

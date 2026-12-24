@@ -292,7 +292,7 @@ ${p.body}`, at: Date.now(), loading: false };
     const wins = S.st.channels.filter(c => c.type === 'windows');
     const notes = group('Windows notifications', row('Alerts as Windows notifications',
       'Shows alerts in the corner of the screen and in the notification centre, also when no OmniPing page is open. ' +
-        (wins.length ? `Set up as ${wins.map(c => `“${esc(c.name)}”`).join(', ')}; add it to a rule under <a href="#/alerts">Alerts</a>.` : 'Add the channel, then add it to a rule under Alerts.'),
+        (wins.length ? `Set up as ${wins.map(c => `“${esc(c.name)}”`).join(', ')}; add it to a rule under <a href="#/alerts/rules">Alerts</a>.` : 'Add the channel, then add it to a rule under Alerts.'),
       wins.length ? `<button class="btn sm" data-edit-ch="${esc(wins[0].id)}">${icon('edit')} Edit</button>` : `<button class="btn sm" data-new-ch="windows">${icon('plus')} Add channel</button>`));
 
     // Other devices see what there is, but only this PC can change it.

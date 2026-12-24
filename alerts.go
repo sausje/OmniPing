@@ -521,7 +521,24 @@ func (st *ruleState) due(r Rule, kind string, now int64) []int {
 // long a new alert from another rule waits, so that a group outage is
 // recognised first; holder names a together rule that is firing now.
 func (a *Alerts) holdInfo(rules []Rule, t *Target) (grace int64, holder string) {
-	s := a.app.cfg.settings()
+	for _, r := range rules {
+		if !r.Together {
+			continue
+		}
+		a.mu.Lock()
+		st := a.states[r.ID+"/*"]
+		if holder == "" && st != nil && st.active {
+			holder = r.Name
+		}
+		a.mu.Unlock()
+	}
+	return a.app.grace(rules, t), holder
+}
+
+// grace is how long a new alert for t waits, given the outage rules among
+// rules: as long as the slowest of them needs to notice an outage.
+func (a *App) grace(rules []Rule, t *Target) (grace int64) {
+	s := a.cfg.settings()
 	interval := int64(s.IntervalMs)
 	if t.IntervalMs > 0 {
 		interval = int64(t.IntervalMs)
@@ -541,14 +558,8 @@ func (a *Alerts) holdInfo(rules []Rule, t *Target) (grace int64, holder string) 
 			}
 		}
 		grace = max(grace, d+int64(s.TimeoutMs)+2*interval)
-		a.mu.Lock()
-		st := a.states[r.ID+"/*"]
-		if holder == "" && st != nil && st.active {
-			holder = r.Name
-		}
-		a.mu.Unlock()
 	}
-	return grace, holder
+	return grace
 }
 
 // onGroupSample evaluates a together rule after a sample of one of its
