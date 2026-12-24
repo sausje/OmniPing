@@ -38,6 +38,7 @@ type Notice struct {
 type Notifier struct {
 	app    *App
 	client *http.Client
+	waits  []time.Duration // retryAfter
 	mu     sync.Mutex
 	queues map[string]*chanQueue // by channel ID
 }
@@ -67,7 +68,7 @@ const (
 )
 
 func newNotifier(app *App) *Notifier {
-	return &Notifier{app: app, queues: map[string]*chanQueue{}, client: &http.Client{
+	return &Notifier{app: app, waits: retryAfter, queues: map[string]*chanQueue{}, client: &http.Client{
 		Timeout: 15 * time.Second,
 		// On most redirects a POST turns into a GET without the message.
 		// That would look delivered, so request reports it instead.
@@ -138,7 +139,7 @@ func (n *Notifier) work(id string, q *chanQueue) {
 		if len(left) == 0 {
 			continue
 		}
-		wait := time.NewTimer(retryAfter[min(fails, len(retryAfter)-1)])
+		wait := time.NewTimer(n.waits[min(fails, len(n.waits)-1)])
 		fails++
 		select {
 		case <-wait.C:
