@@ -15,8 +15,7 @@ import (
 )
 
 // Windows has no usable raw ICMP sockets for normal users, so this uses the
-// IP Helper API (the same one ping.exe uses). It is meant for trying OmniPing
-// on a PC; the Raspberry Pi build uses sockets.
+// IP Helper API (the same one ping.exe uses).
 
 var (
 	iphlpapi          = syscall.NewLazyDLL("iphlpapi.dll")

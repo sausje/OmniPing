@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,20 +32,28 @@ type Notice struct {
 	Time   int64
 }
 
-// Notifier delivers notices in the background with a few retries.
+// Notifier delivers notices in the background with a few retries. Each
+// channel has a queue of its own, so messages arrive in the order they were
+// made: an "it's over" never overtakes the alert it belongs to.
 type Notifier struct {
 	app    *App
-	queue  chan *job
 	client *http.Client
+	mu     sync.Mutex
+	queues map[string]*chanQueue // by channel ID
+}
+
+type chanQueue struct {
+	jobs []*job
+	more chan struct{} // a job was added
 }
 
 type job struct {
-	ch      Channel
-	n       Notice
-	done    func(error) // called once, with the final result
-	retry   func(error) // called after each failed attempt that will be retried
-	attempt int
-	first   time.Time
+	ch    Channel
+	n     Notice
+	done  func(error) // called once, with the final result
+	retry func(error) // called after each failed attempt that will be retried
+	tries int
+	first time.Time
 }
 
 // retryAfter is the wait before each next attempt; the last one repeats. A
@@ -52,30 +61,51 @@ type job struct {
 // for retryFor, so it still arrives once the connection is back.
 var retryAfter = []time.Duration{3 * time.Second, 20 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
 
-const retryFor = 6 * time.Hour
+const (
+	retryFor  = 6 * time.Hour
+	maxQueued = 512 // per channel
+)
 
 func newNotifier(app *App) *Notifier {
-	n := &Notifier{app: app, queue: make(chan *job, 512), client: &http.Client{Timeout: 15 * time.Second}}
-	for range 4 {
-		go n.worker()
-	}
-	return n
+	return &Notifier{app: app, queues: map[string]*chanQueue{}, client: &http.Client{
+		Timeout: 15 * time.Second,
+		// On most redirects a POST turns into a GET without the message.
+		// That would look delivered, so request reports it instead.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.Method != via[0].Method {
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= 10 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}}
 }
 
 // Send queues a notice. done is called with the final result; retry, if not
 // nil, after each failed attempt that will be tried again.
 func (n *Notifier) Send(ch Channel, notice Notice, done, retry func(error)) {
-	n.enqueue(&job{ch: ch, n: notice, done: done, retry: retry, first: time.Now()})
-}
-
-func (n *Notifier) enqueue(j *job) {
-	select {
-	case n.queue <- j:
+	j := &job{ch: ch, n: notice, done: done, retry: retry, first: time.Now()}
+	n.mu.Lock()
+	q := n.queues[ch.ID]
+	switch {
+	case q == nil:
+		q = &chanQueue{jobs: []*job{j}, more: make(chan struct{}, 1)}
+		n.queues[ch.ID] = q
+		go n.work(ch.ID, q)
+	case len(q.jobs) >= maxQueued:
+		n.mu.Unlock()
+		j.finish(errors.New("too many notifications queued"))
+		return
 	default:
-		if j.done != nil {
-			j.done(errors.New("too many notifications queued"))
+		q.jobs = append(q.jobs, j)
+		select {
+		case q.more <- struct{}{}:
+		default:
 		}
 	}
+	n.mu.Unlock()
 }
 
 // SendNow delivers immediately (used by the Test buttons).
@@ -83,29 +113,96 @@ func (n *Notifier) SendNow(ch Channel, notice Notice) error {
 	return n.deliver(ch, notice)
 }
 
-func (n *Notifier) worker() {
-	for j := range n.queue {
-		err := n.deliver(j.ch, j.n)
-		if err != nil && !isPermanent(err) && time.Since(j.first) < retryFor {
-			wait := retryAfter[min(j.attempt, len(retryAfter)-1)]
-			j.attempt++
-			if j.attempt == 1 || j.attempt%10 == 0 {
-				log.Printf("notification via %q failed, trying again: %v", j.ch.Name, err)
-			}
-			if j.retry != nil {
-				j.retry(err)
-			}
-			time.AfterFunc(wait, func() { n.enqueue(j) })
+// work delivers the jobs of one channel until there are none left. After a
+// failure it waits, but a new job starts another round right away: the
+// connection may be back.
+func (n *Notifier) work(id string, q *chanQueue) {
+	for fails := 0; ; {
+		n.mu.Lock()
+		jobs := q.jobs
+		if len(jobs) == 0 {
+			delete(n.queues, id)
+			n.mu.Unlock()
+			return
+		}
+		n.mu.Unlock()
+
+		left, sent := n.round(jobs)
+
+		n.mu.Lock()
+		q.jobs = append(left, q.jobs[len(jobs):]...)
+		n.mu.Unlock()
+		if sent {
+			fails = 0
+		}
+		if len(left) == 0 {
 			continue
 		}
-		if err != nil {
-			log.Printf("notification via %q failed: %v", j.ch.Name, err)
+		wait := time.NewTimer(retryAfter[min(fails, len(retryAfter)-1)])
+		fails++
+		select {
+		case <-wait.C:
+		case <-q.more:
 		}
-		if j.done != nil {
-			j.done(err)
-		}
+		wait.Stop()
 	}
 }
+
+// round tries every job once, in order, and returns the ones to try again.
+// When the channel can't be reached at all, the jobs after that wait too, so
+// they keep their order.
+func (n *Notifier) round(jobs []*job) (left []*job, sent bool) {
+	var down error
+	for _, j := range jobs {
+		err := down
+		if err == nil {
+			err = n.deliver(n.current(j.ch), j.n)
+		}
+		if err == nil || isPermanent(err) || time.Since(j.first) >= retryFor {
+			if err != nil {
+				log.Printf("notification via %q failed: %v", j.ch.Name, err)
+			} else {
+				sent = true
+			}
+			j.finish(err)
+			continue
+		}
+		var answer serverAnswer
+		if down == nil && !errors.As(err, &answer) {
+			down = err
+		}
+		j.tries++
+		if j.tries == 1 || j.tries%10 == 0 {
+			log.Printf("notification via %q failed, trying again: %v", j.ch.Name, err)
+		}
+		if j.retry != nil {
+			j.retry(err)
+		}
+		left = append(left, j)
+	}
+	return left, sent
+}
+
+// current is the channel as it is set up now, so correcting an address or a
+// token also helps the messages that are still waiting.
+func (n *Notifier) current(ch Channel) Channel {
+	if n.app.cfg != nil {
+		if now, ok := n.app.cfg.channel(ch.ID); ok {
+			return now
+		}
+	}
+	return ch
+}
+
+func (j *job) finish(err error) {
+	if j.done != nil {
+		j.done(err)
+	}
+}
+
+// serverAnswer is an error the other side answered with, unlike one from
+// not reaching it.
+type serverAnswer struct{ error }
 
 type permanentError struct{ error }
 
@@ -199,7 +296,7 @@ func (n *Notifier) post(u, contentType string, body []byte, headers map[string]s
 func (n *Notifier) request(method, u, contentType string, body []byte, headers map[string]string) error {
 	req, err := http.NewRequest(method, u, bytes.NewReader(body))
 	if err != nil {
-		return permanentError{err}
+		return permanentError{withoutURL(err)}
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -210,18 +307,32 @@ func (n *Notifier) request(method, u, contentType string, body []byte, headers m
 	}
 	resp, err := n.client.Do(req)
 	if err != nil {
-		return err
+		return withoutURL(err)
 	}
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if to, err := resp.Location(); err == nil && resp.StatusCode < 400 {
+		return permanentError{fmt.Errorf("the server sends this on to %s://%s; use that address in the channel's settings", to.Scheme, to.Host)}
+	}
 	if resp.StatusCode >= 300 {
-		err := fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		err := serverAnswer{fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(msg)))}
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
 			return permanentError{err}
 		}
 		return err
 	}
 	return nil
+}
+
+// withoutURL drops the address from an error of net/http. For Telegram,
+// Gotify and Discord the address holds the token, and errors end up in the
+// log and on the page.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 func (n *Notifier) ntfy(c map[string]string, nt Notice) error {

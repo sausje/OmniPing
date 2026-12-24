@@ -78,6 +78,9 @@ type minuteRec struct {
 }
 
 type series struct {
+	fileMu sync.Mutex // held while writing or deleting files; taken before mu
+	gone   bool       // the target was removed; guarded by fileMu
+
 	mu        sync.Mutex
 	dir       string
 	mem       *ring
@@ -95,6 +98,7 @@ type Store struct {
 	dir    string
 	mu     sync.RWMutex
 	series map[string]*series
+	gone   map[string]bool // removed targets, whose last results may still come in
 	memCap int
 }
 
@@ -104,7 +108,7 @@ func Open(dir string, memCap int) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, series: map[string]*series{}, memCap: max(memCap, 16)}, nil
+	return &Store{dir: dir, series: map[string]*series{}, gone: map[string]bool{}, memCap: max(memCap, 16)}, nil
 }
 
 func (st *Store) get(id string) *series {
@@ -125,6 +129,7 @@ func (st *Store) Ensure(id string) {
 	s := &series{dir: filepath.Join(st.dir, id), mem: newRing(st.memCap)}
 	s.load()
 	st.series[id] = s
+	delete(st.gone, id)
 }
 
 func (s *series) load() {
@@ -145,6 +150,7 @@ func (s *series) load() {
 		}
 		smp, err := readRaw(name, math.MinInt64, math.MaxInt64)
 		if err != nil {
+			s.memAll = false
 			continue
 		}
 		chunks = append(chunks, smp)
@@ -167,6 +173,14 @@ func (s *series) load() {
 	if len(all) > 0 {
 		s.firstSeen = all[0].T
 	}
+	// Summaries can go back further than the samples.
+	mins, _ := filepath.Glob(filepath.Join(s.dir, "*.min"))
+	for _, name := range mins {
+		if day, ok := dayStart(name); ok && (len(all) == 0 || day < all[0].T/dayMs*dayMs) {
+			s.memAll = false
+			break
+		}
+	}
 }
 
 // Append records a sample. Times must not go backwards; if the clock does,
@@ -174,8 +188,16 @@ func (s *series) load() {
 func (st *Store) Append(id string, t int64, r float32) {
 	s := st.get(id)
 	if s == nil {
+		st.mu.RLock()
+		gone := st.gone[id]
+		st.mu.RUnlock()
+		if gone {
+			return
+		}
 		st.Ensure(id)
-		s = st.get(id)
+		if s = st.get(id); s == nil {
+			return
+		}
 	}
 	if r >= 0 {
 		r = float32(math.Round(float64(r)*1000) / 1000)
@@ -184,6 +206,9 @@ func (st *Store) Append(id string, t int64, r float32) {
 	defer s.mu.Unlock()
 	if s.mem.n > 0 && t <= s.mem.last() {
 		t = s.mem.last() + 1
+	}
+	if s.mem.n == s.mem.capacity() {
+		s.memAll = false // the oldest sample makes room for this one
 	}
 	s.mem.push(t, r)
 	s.pending = append(s.pending, Sample{t, r})
@@ -278,11 +303,12 @@ func (st *Store) Remove(id string) error {
 	st.mu.Lock()
 	s := st.series[id]
 	delete(st.series, id)
+	st.gone[id] = true
 	st.mu.Unlock()
 	if s != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.pending, s.pendMin = nil, nil
+		s.fileMu.Lock() // a flush in progress finishes first
+		defer s.fileMu.Unlock()
+		s.gone = true
 	}
 	if id == "" || strings.ContainsAny(id, `/\.`) {
 		return errors.New("invalid id")
@@ -312,71 +338,85 @@ func dayName(t int64) string {
 	return time.UnixMilli(t).UTC().Format("20060102")
 }
 
+// flush writes what is waiting to disk. Samples keep coming in while it
+// writes, so a slow SD card doesn't hold up the pings.
 func (s *series) flush(final bool) error {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if final && s.acc.n > 0 {
 		s.pendMin = append(s.pendMin, s.acc.rec())
 		s.acc = minuteAcc{}
 	}
-	if len(s.pending) == 0 && len(s.pendMin) == 0 {
+	raw, mins := s.pending, s.pendMin
+	s.pending = nil
+	s.mu.Unlock()
+	if s.gone || (len(raw) == 0 && len(mins) == 0) {
 		return nil
 	}
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return err
-	}
-	raw := map[string][]byte{}
-	var order []string
-	for _, x := range s.pending {
-		day := dayName(x.T)
-		if _, ok := raw[day]; !ok {
-			order = append(order, day)
-		}
-		var rec [rawSize]byte
-		binary.LittleEndian.PutUint32(rec[0:], uint32(x.T-x.T/dayMs*dayMs))
-		us := int32(-1)
-		if x.R >= 0 {
-			us = int32(math.Round(float64(x.R) * 1000))
-		}
-		binary.LittleEndian.PutUint32(rec[4:], uint32(us))
-		raw[day] = append(raw[day], rec[:]...)
-	}
-	for _, day := range order {
-		if err := appendFile(filepath.Join(s.dir, day+".raw"), raw[day], rawSize); err != nil {
-			return err
-		}
-	}
-	s.pending = s.pending[:0]
 
-	mins := map[string][]byte{}
-	order = order[:0]
-	for _, m := range s.pendMin {
-		t := m.Minute * minMs
-		day := dayName(t)
-		if _, ok := mins[day]; !ok {
-			order = append(order, day)
-		}
-		var rec [minSize]byte
-		binary.LittleEndian.PutUint16(rec[0:], uint16((t-t/dayMs*dayMs)/minMs))
-		binary.LittleEndian.PutUint16(rec[2:], uint16(min(m.N, math.MaxUint16)))
-		binary.LittleEndian.PutUint16(rec[4:], uint16(min(m.Lost, math.MaxUint16)))
-		binary.LittleEndian.PutUint32(rec[8:], math.Float32bits(m.Min))
-		binary.LittleEndian.PutUint32(rec[12:], math.Float32bits(m.Avg))
-		binary.LittleEndian.PutUint32(rec[16:], math.Float32bits(m.Max))
-		mins[day] = append(mins[day], rec[:]...)
+	err := os.MkdirAll(s.dir, 0o755)
+	doneRaw, doneMin := 0, 0
+	if err == nil {
+		doneRaw, err = writeDays(s.dir, ".raw", rawSize, raw, func(x Sample) int64 { return x.T }, putRaw)
 	}
-	for _, day := range order {
-		if err := appendFile(filepath.Join(s.dir, day+".min"), mins[day], minSize); err != nil {
-			return err
-		}
+	if err == nil {
+		doneMin, err = writeDays(s.dir, ".min", minSize, mins, func(m minuteRec) int64 { return m.Minute * minMs }, putMin)
 	}
-	s.pendMin = s.pendMin[:0]
-	return nil
+
+	// What could not be written goes first in line for the next time. The
+	// summaries stayed in pendMin all along, so queries kept seeing them.
+	s.mu.Lock()
+	if rest := raw[doneRaw:]; len(rest) > 0 {
+		s.pending = append(slices.Clone(rest), s.pending...)
+	}
+	s.pendMin = slices.Clone(s.pendMin[doneMin:])
+	s.mu.Unlock()
+	return err
+}
+
+// writeDays appends list, which is in time order, to the files of its days.
+// It returns how many were written: whole days only, so that trying again
+// after an error never writes anything twice.
+func writeDays[T any](dir, ext string, size int, list []T, at func(T) int64, put func([]byte, T)) (int, error) {
+	for i := 0; i < len(list); {
+		day := at(list[i]) / dayMs
+		var b []byte
+		j := i
+		for ; j < len(list) && at(list[j])/dayMs == day; j++ {
+			b = append(b, make([]byte, size)...)
+			put(b[len(b)-size:], list[j])
+		}
+		if err := appendFile(filepath.Join(dir, dayName(day*dayMs)+ext), b, int64(size)); err != nil {
+			return i, err
+		}
+		i = j
+	}
+	return len(list), nil
+}
+
+func putRaw(b []byte, x Sample) {
+	us := int32(-1)
+	if x.R >= 0 {
+		us = int32(math.Round(float64(x.R) * 1000))
+	}
+	binary.LittleEndian.PutUint32(b[0:], uint32(x.T%dayMs))
+	binary.LittleEndian.PutUint32(b[4:], uint32(us))
+}
+
+func putMin(b []byte, m minuteRec) {
+	binary.LittleEndian.PutUint16(b[0:], uint16(m.Minute%(dayMs/minMs)))
+	binary.LittleEndian.PutUint16(b[2:], uint16(min(m.N, math.MaxUint16)))
+	binary.LittleEndian.PutUint16(b[4:], uint16(min(m.Lost, math.MaxUint16)))
+	binary.LittleEndian.PutUint32(b[8:], math.Float32bits(m.Min))
+	binary.LittleEndian.PutUint32(b[12:], math.Float32bits(m.Avg))
+	binary.LittleEndian.PutUint32(b[16:], math.Float32bits(m.Max))
 }
 
 // appendFile adds whole records of size rec to the end of a file. A record
 // cut short by a power failure is dropped first; otherwise every record after
-// it would be read shifted and come out as garbage.
+// it would be read shifted and come out as garbage. A write that fails half
+// way (a full disk) is undone, so the same records can be written again later.
 func appendFile(name string, b []byte, rec int64) error {
 	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
@@ -390,7 +430,9 @@ func appendFile(name string, b []byte, rec int64) error {
 		}
 	}
 	if err == nil {
-		_, err = f.Write(b)
+		if _, err = f.Write(b); err != nil {
+			f.Truncate(end)
+		}
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -405,6 +447,12 @@ func dayStart(name string) (int64, bool) {
 		return 0, false
 	}
 	return d.UnixMilli(), true
+}
+
+// dayOf is the start of a day named by dayName.
+func dayOf(day string) int64 {
+	t, _ := dayStart(day)
+	return t
 }
 
 func readRaw(name string, from, to int64) ([]Sample, error) {

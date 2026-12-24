@@ -216,3 +216,39 @@ func TestPasswordWindowsAppLocal(t *testing.T) {
 		t.Errorf("from a phone: %d, want 401", code)
 	}
 }
+
+// Prometheus sends the password with every scrape; only the first one may
+// take the slow hash.
+func TestPasswordIsQuickTheSecondTime(t *testing.T) {
+	app, _ := authApp(t)
+	app.auth.set("correct horse")
+	if !app.auth.matches("correct horse") || app.auth.matches("wrong horse") {
+		t.Fatal("wrong answer")
+	}
+	start := time.Now()
+	for range 100 {
+		if !app.auth.matches("correct horse") {
+			t.Fatal("no longer matches")
+		}
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("100 checks took %v", d)
+	}
+	app.auth.set("other horse")
+	if app.auth.matches("correct horse") {
+		t.Error("the old password still works")
+	}
+}
+
+// A reverse proxy on the same PC passes on requests from elsewhere.
+func TestProxiedRequestIsNotLocal(t *testing.T) {
+	r := httptest.NewRequest("GET", "http://127.0.0.1:8080/", nil)
+	r.RemoteAddr = "127.0.0.1:50000"
+	if !isLocal(r) {
+		t.Fatal("a request from this PC is not local")
+	}
+	r.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if isLocal(r) {
+		t.Error("a request a proxy passed on counts as local")
+	}
+}

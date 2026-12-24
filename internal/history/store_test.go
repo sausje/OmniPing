@@ -131,3 +131,132 @@ func TestTornRecordIsDropped(t *testing.T) {
 		}
 	}
 }
+
+// total counts the samples a query found, raw or in buckets.
+func total(res Result) int {
+	n := len(res.T)
+	for _, x := range res.N {
+		n += int(x)
+	}
+	return n
+}
+
+// Once memory is full its oldest samples go; from then on they have to come
+// from disk again, also without a restart in between.
+func TestHistoryOlderThanMemory(t *testing.T) {
+	st, _ := Open(t.TempDir(), 100)
+	start := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC).UnixMilli()
+	for i := range 1000 {
+		st.Append("a", start+int64(i)*1000, 1)
+	}
+	if err := st.Flush(true); err != nil {
+		t.Fatal(err)
+	}
+	if n := total(st.Query("a", start, start+999_000, 5000, 1000)); n != 1000 {
+		t.Errorf("query found %d samples, want 1000", n)
+	}
+	n := 0
+	st.Scan("a", start, start+999_000, func(c Chunk) bool { n += len(c.Raw); return true })
+	if n != 1000 {
+		t.Errorf("scan found %d samples, want 1000", n)
+	}
+}
+
+// Raw samples are deleted after RawDays; the one-minute summaries are then
+// all there is, whatever the time span asked for.
+func TestQueryOnlySummariesLeft(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := Open(dir, 100)
+	start := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC).UnixMilli()
+	for i := range 3600 {
+		st.Append("a", start+int64(i)*1000, 1)
+	}
+	later := start + 5*dayMs
+	st.Append("a", later, 1)
+	if err := st.Flush(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "a", "20261013.raw")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(st *Store, when string) {
+		t.Helper()
+		for _, maxPoints := range []int{100, 900, 100_000} {
+			res := st.Query("a", start, start+3_599_000, maxPoints, 1000)
+			if res.Mode != "buckets" || res.Step < minMs || total(res) != 3600 {
+				t.Errorf("%s, max %d: mode=%s step=%d with %d samples, want 3600 in buckets of a minute or more", when, maxPoints, res.Mode, res.Step, total(res))
+			}
+		}
+	}
+	check(st, "running")
+	// After a restart everything left in .raw fits in memory.
+	st2, _ := Open(dir, 100)
+	st2.Ensure("a")
+	check(st2, "restarted")
+}
+
+// The other way around: summaries kept shorter than the samples.
+func TestQueryOnlyRawLeft(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := Open(dir, 100)
+	start := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC).UnixMilli()
+	for i := range 3600 {
+		st.Append("a", start+int64(i)*1000, 1)
+	}
+	st.Flush(true)
+	if err := os.Remove(filepath.Join(dir, "a", "20261013.min")); err != nil {
+		t.Fatal(err)
+	}
+	if n := total(st.Query("a", start, start+3_599_000, 10, 1000)); n != 3600 {
+		t.Errorf("found %d samples, want 3600", n)
+	}
+}
+
+// A last result that comes in after a target was deleted must not bring its
+// folder back.
+func TestAppendAfterRemove(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := Open(dir, 100)
+	st.Append("a", 1_000_000, 1)
+	st.Flush(true)
+	if err := st.Remove("a"); err != nil {
+		t.Fatal(err)
+	}
+	st.Append("a", 1_001_000, 1)
+	st.Flush(true)
+	if _, err := os.Stat(filepath.Join(dir, "a")); err == nil {
+		t.Error("the folder of a removed target came back")
+	}
+	st.Ensure("a") // added again, as after restoring a backup
+	st.Append("a", 1_002_000, 1)
+	if n := st.Count("a"); n != 1 {
+		t.Errorf("count = %d after adding it again, want 1", n)
+	}
+}
+
+// When one of the day files can't be written, trying again must not store
+// the other day twice.
+func TestFlushRetryKeepsSamplesOnce(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := Open(dir, 100)
+	midnight := time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC).UnixMilli()
+	for i := range 20 {
+		st.Append("a", midnight-10_000+int64(i)*1000, 1)
+	}
+	block := filepath.Join(dir, "a", "20261014.raw")
+	if err := os.MkdirAll(block, 0o755); err != nil { // a folder in its place
+		t.Fatal(err)
+	}
+	if err := st.Flush(false); err == nil {
+		t.Fatal("no error for a file that can't be written")
+	}
+	os.Remove(block)
+	if err := st.Flush(true); err != nil {
+		t.Fatal(err)
+	}
+	st2, _ := Open(dir, 100)
+	st2.Ensure("a")
+	if n := st2.Count("a"); n != 20 {
+		t.Errorf("%d samples on disk, want 20", n)
+	}
+}

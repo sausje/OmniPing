@@ -293,21 +293,14 @@ func (e *Engine) resolve(ctx context.Context, t Target) {
 			}
 			return
 		}
-		pick := addrs[0]
-		for _, a := range addrs {
-			if a.Unmap().Is4() {
-				pick = a
-				break
-			}
-		}
-		ip, name = pick.Unmap().String(), host
+		ip, name = pickAddr(addrs, t.IP), host
 	}
 
 	var old string
 	changed, grouped := false, false
 	e.app.cfg.update(func(c *Config) error {
 		for _, x := range c.Targets {
-			if x.ID == t.ID {
+			if x.ID == t.ID && x.Host == t.Host { // not edited meanwhile
 				old = x.IP
 				if x.IP != ip || (name != "" && x.DNSName != name) {
 					x.IP = ip
@@ -339,4 +332,24 @@ func (e *Engine) resolve(ctx context.Context, t Target) {
 	if old != "" && old != ip {
 		e.app.alerts.OnIPChange(t.ID, old, ip)
 	}
+}
+
+// pickAddr chooses the address to ping out of the ones a name has: the
+// current one while it is still among them, because many names list several
+// in a changing order, and otherwise the first IPv4 address.
+func pickAddr(addrs []netip.Addr, current string) string {
+	pick := ""
+	for _, a := range addrs {
+		a = a.Unmap()
+		if a.String() == current {
+			return current
+		}
+		if a.Is4() && pick == "" {
+			pick = a.String()
+		}
+	}
+	if pick == "" {
+		pick = addrs[0].String()
+	}
+	return pick
 }

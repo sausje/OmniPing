@@ -18,13 +18,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="fonts/fonts.css">
 <link rel="stylesheet" href="app.css">
-<script>
-  // Apply the saved theme before the first paint so the page never flashes.
-  try {
-    var t = localStorage.getItem('op-theme');
-    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-  } catch (e) {}
-</script>
+<script src="js/theme.js"></script>
 </head>
 <body>
 <div id="app"><div class="empty"><p>Loading OmniPing…</p></div></div>

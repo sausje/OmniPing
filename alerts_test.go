@@ -136,3 +136,121 @@ func TestOneTargetDownStillAlerts(t *testing.T) {
 		}
 	}
 }
+
+// feed gives target id one sample per second from from to to (seconds after
+// t0); lost says which pings are lost.
+func feed(app *App, id string, from, to int, lost func(s int) bool) {
+	for s := from; s < to; s++ {
+		r := float32(5)
+		if lost(s) {
+			r = -1
+		}
+		now := t0 + int64(s)*1000
+		app.store.Append(id, now, r)
+		app.alerts.OnSample(id, now)
+	}
+}
+
+func never(int) bool  { return false }
+func always(int) bool { return true }
+
+// withNoReply gives the per-target rule its default "no reply for 30 s" too.
+func withNoReply(app *App) {
+	app.cfg.update(func(c *Config) error {
+		c.Rules[0].Conds = append(c.Rules[0].Conds, Cond{Type: "noreply", On: true, Value: 30})
+		return nil
+	})
+}
+
+// The computer slept for eight hours, and the network needs a few seconds
+// after it wakes up. That is no news about the targets.
+func TestNoAlertAfterSleep(t *testing.T) {
+	app, sent := outageApp(t)
+	withNoReply(app)
+	feed(app, "d", 0, 60, never)
+	wake := 8 * 3600
+	feed(app, "d", wake, wake+120, func(s int) bool { return s < wake+12 })
+	if got := sent(0); len(got) != 0 {
+		t.Errorf("sent %v", got)
+	}
+	// A target that stays away does get its alert.
+	feed(app, "d", 2*wake, 2*wake+60, always)
+	if got := sent(1); len(got) != 1 || got[0]["event"] != "start" {
+		t.Errorf("sent %v, want one start", got)
+	}
+}
+
+// A target that was down before the sleep and is back after it: one alert,
+// one end.
+func TestAlertGoesOnThroughAGap(t *testing.T) {
+	app, sent := outageApp(t)
+	withNoReply(app)
+	feed(app, "d", 0, 20, never)
+	feed(app, "d", 20, 60, always)
+	feed(app, "d", 4000, 4100, func(s int) bool { return s < 4050 })
+	got := sent(2)
+	if len(got) != 2 || got[0]["event"] != "start" || got[1]["event"] != "end" {
+		t.Errorf("sent %v, want a start and an end", got)
+	}
+}
+
+// A PC that is expected off until 14:01 and is on by then: the pings lost
+// before that don't count.
+func TestNoAlertWhenOffTimeEnds(t *testing.T) {
+	app, sent := outageApp(t)
+	withNoReply(app)
+	app.cfg.update(func(c *Config) error {
+		c.Targets[3].Off = []OffTime{{Days: "every", From: "13:00", To: "14:01"}}
+		return nil
+	})
+	feed(app, "d", 0, 180, func(s int) bool { return s < 58 })
+	if got := sent(0); len(got) != 0 {
+		t.Errorf("sent %v", got)
+	}
+}
+
+// restarted is app as it comes back after a restart.
+func restarted(app *App) {
+	app.alerts.persist()
+	app.alerts = newAlerts(app, app.alerts.path)
+}
+
+func TestAlertGoesOnAfterRestart(t *testing.T) {
+	old := t0
+	t0 = time.Now().Add(-10 * time.Minute).UnixMilli()
+	defer func() { t0 = old }()
+	app, sent := outageApp(t)
+	feed(app, "d", 0, 20, never)
+	feed(app, "d", 20, 60, always)
+	restarted(app)
+	if act := app.alerts.Active(); len(act) != 1 || act[0].Target != "d" || act[0].Reason == "" {
+		t.Fatalf("active after the restart: %+v", act)
+	}
+	feed(app, "d", 65, 80, always)
+	feed(app, "d", 80, 120, never)
+	got := sent(2)
+	if len(got) != 2 || got[0]["event"] != "start" || got[1]["event"] != "end" {
+		t.Errorf("sent %v, want one start and one end", got)
+	}
+	restarted(app)
+	if act := app.alerts.Active(); len(act) != 0 {
+		t.Errorf("an ended alert came back: %+v", act)
+	}
+}
+
+// An alert that went away because its rule was edited stays away.
+func TestDroppedAlertStaysAway(t *testing.T) {
+	old := t0
+	t0 = time.Now().Add(-10 * time.Minute).UnixMilli()
+	defer func() { t0 = old }()
+	app, _ := outageApp(t)
+	feed(app, "d", 0, 20, always)
+	if act := app.alerts.Active(); len(act) != 1 {
+		t.Fatalf("active: %+v", act)
+	}
+	app.alerts.ResetRule("loss")
+	restarted(app)
+	if act := app.alerts.Active(); len(act) != 0 {
+		t.Errorf("came back: %+v", act)
+	}
+}

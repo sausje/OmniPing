@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sausje/omniping/internal/history"
 )
 
 // TargetDTO is a target as the browser sees it.
@@ -163,7 +165,7 @@ func readJSON(r *http.Request, v any) error {
 
 func (a *App) routes(static http.Handler) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, a.state()) })
+	mux.HandleFunc("GET /api/state", zipJSON(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, a.state()) }))
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, a.info()) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(omniPingHeader, version)
@@ -172,7 +174,7 @@ func (a *App) routes(static http.Handler) http.Handler {
 	})
 	mux.HandleFunc("GET /metrics", a.serveMetrics)
 	mux.HandleFunc("POST /api/import/config", a.importConfig)
-	mux.HandleFunc("GET /api/report", a.getReport)
+	mux.HandleFunc("GET /api/report", zipJSON(a.getReport))
 	mux.HandleFunc("GET /login", a.login)
 	mux.HandleFunc("POST /login", a.login)
 	mux.HandleFunc("GET /api/auth", a.getAuth)
@@ -189,8 +191,8 @@ func (a *App) routes(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/targets/group", a.groupTargets)
 	mux.HandleFunc("POST /api/groups/auto", a.autoGroupAll)
 	mux.HandleFunc("PUT /api/groups", a.putGroups)
-	mux.HandleFunc("GET /api/samples", a.getSamples)
-	mux.HandleFunc("GET /api/events", a.getEvents)
+	mux.HandleFunc("GET /api/samples", zipJSON(a.getSamples))
+	mux.HandleFunc("GET /api/events", zipJSON(a.getEvents))
 	mux.HandleFunc("POST /api/rules", a.saveRule)
 	mux.HandleFunc("PUT /api/rules/{id}", a.saveRule)
 	mux.HandleFunc("DELETE /api/rules/{id}", a.deleteRule)
@@ -304,7 +306,13 @@ func (a *App) addTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list, bad := parseTargets(req.Text)
-	list = append(list, req.Targets...)
+	for _, nt := range req.Targets {
+		if !looksLikeHost(nt.Host) || nt.Lookup != "" && !validLookup(nt.Lookup) {
+			bad = append(bad, nt.Host)
+			continue
+		}
+		list = append(list, nt)
+	}
 	if len(list) == 0 {
 		msg := "enter an IP address or a name, like 192.168.1.1 or google.com"
 		if len(bad) > 0 {
@@ -401,11 +409,9 @@ func (a *App) patchTarget(w http.ResponseWriter, r *http.Request) {
 			if t.ID != id {
 				continue
 			}
+			oldAddr := t.address(false)
 			if p.Name != nil {
 				t.Name = strings.TrimSpace(*p.Name)
-				if t.Name == "" {
-					t.Name = t.Host
-				}
 			}
 			if p.Group != nil {
 				t.Group, t.AutoGroup = strings.TrimSpace(*p.Group), false
@@ -444,6 +450,10 @@ func (a *App) patchTarget(w http.ResponseWriter, r *http.Request) {
 				}
 				rehost = true
 			}
+			// A target without a name of its own is called by its address.
+			if t.Name == "" || t.Name == oldAddr {
+				t.Name = t.address(false)
+			}
 			return nil
 		}
 		return errors.New("target not found")
@@ -473,8 +483,9 @@ func (a *App) removeTargets(ids []string) {
 		c.Comments = slices.DeleteFunc(c.Comments, func(cm *Comment) bool { return slices.Contains(ids, cm.Target) })
 		gone := func(id string) bool { return slices.Contains(ids, id) }
 		for _, rule := range c.Rules {
-			rule.Scope.Targets = slices.DeleteFunc(rule.Scope.Targets, gone)
-			rule.Scope.ExceptTargets = slices.DeleteFunc(rule.Scope.ExceptTargets, gone)
+			// Copies: alerts being evaluated right now still read the old ones.
+			rule.Scope.Targets = slices.DeleteFunc(slices.Clone(rule.Scope.Targets), gone)
+			rule.Scope.ExceptTargets = slices.DeleteFunc(slices.Clone(rule.Scope.ExceptTargets), gone)
 		}
 		return nil
 	})
@@ -573,6 +584,7 @@ func (a *App) putGroups(w http.ResponseWriter, r *http.Request) {
 			})
 			for _, rule := range c.Rules {
 				for _, gs := range []*[]string{&rule.Scope.Groups, &rule.Scope.ExceptGroups} {
+					*gs = slices.Clone(*gs) // alerts may be reading the old one
 					for i, g := range *gs {
 						if g == rn.From {
 							(*gs)[i] = to
@@ -819,7 +831,7 @@ func (a *App) deleteChannel(w http.ResponseWriter, r *http.Request) {
 	a.cfg.update(func(c *Config) error {
 		c.Channels = slices.DeleteFunc(c.Channels, func(x *Channel) bool { return x.ID == id })
 		for _, rule := range c.Rules {
-			rule.Actions = slices.DeleteFunc(rule.Actions, func(act Action) bool { return act.Channel == id })
+			rule.Actions = slices.DeleteFunc(slices.Clone(rule.Actions), func(act Action) bool { return act.Channel == id })
 		}
 		return nil
 	})
@@ -943,19 +955,33 @@ func (a *App) exportCSV(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="omniping-%s.csv"`, time.UnixMilli(from).Format("20060102-1504")))
 	cw := csv.NewWriter(w)
-	cw.Write([]string{"time", "target", "address", "rtt_ms", "lost"})
+	// One line per ping. For days whose pings are no longer kept there is one
+	// per minute: the average, and how many of its samples were lost.
+	cw.Write([]string{"time", "target", "address", "rtt_ms", "lost", "samples"})
 	for _, t := range a.cfg.targets() {
 		if len(want) > 0 && !want[t.ID] {
 			continue
 		}
-		res := a.store.Query(t.ID, from, to, 1<<30, 1000)
-		for i, ts := range res.T {
-			rtt, lost := "", "1"
-			if res.R[i] >= 0 {
-				rtt, lost = strconv.FormatFloat(float64(res.R[i]), 'f', 3, 32), "0"
+		line := func(ts int64, rtt float32, lost, samples int) {
+			ms := ""
+			if rtt >= 0 {
+				ms = strconv.FormatFloat(float64(rtt), 'f', 3, 32)
 			}
-			cw.Write([]string{time.UnixMilli(ts).Format("2006-01-02 15:04:05.000"), t.Name, t.IP, rtt, lost})
+			cw.Write([]string{time.UnixMilli(ts).Format("2006-01-02 15:04:05.000"), t.Name, t.IP, ms, strconv.Itoa(lost), strconv.Itoa(samples)})
 		}
+		a.store.Scan(t.ID, from, to, func(c history.Chunk) bool {
+			for _, x := range c.Raw {
+				lost := 0
+				if x.R < 0 {
+					lost = 1
+				}
+				line(x.T, x.R, lost, 1)
+			}
+			for _, m := range c.Minutes {
+				line(m.T, m.Avg, m.Lost, m.N)
+			}
+			return cw.Error() == nil && r.Context().Err() == nil
+		})
 	}
 	cw.Flush()
 }
@@ -963,11 +989,11 @@ func (a *App) exportCSV(w http.ResponseWriter, r *http.Request) {
 func (a *App) exportConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="omniping-config.json"`)
-	a.cfg.read(func(c *Config) {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		enc.Encode(c)
-	})
+	// Written after letting go of the settings: a slow download must not
+	// hold up everything that wants to change them.
+	var b []byte
+	a.cfg.read(func(c *Config) { b, _ = json.MarshalIndent(c, "", "  ") })
+	w.Write(append(b, '\n'))
 }
 
 // handler is the whole web server: the API and the page. The page has no
@@ -976,6 +1002,7 @@ func (a *App) exportConfig(w http.ResponseWriter, r *http.Request) {
 func (a *App) handler(static http.Handler) http.Handler {
 	h := http.NewCrossOriginProtection().Handler(a.routes(static))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		securityHeaders(w.Header())
 		// The Windows app runs on the same computer as the browser, at a
 		// known address. A web page whose own name was made to point at
 		// 127.0.0.1 (DNS rebinding) could otherwise use the whole API, so

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -282,13 +283,16 @@ func runServer(ctx context.Context, o serverOptions, sh Shell, ready func(url st
 
 	var static http.Handler
 	if o.WebDir != "" {
-		static = http.FileServer(http.Dir(o.WebDir))
+		static = noCache(http.FileServer(http.Dir(o.WebDir)))
 	} else {
 		sub, _ := fs.Sub(webFiles, "web")
-		static = http.FileServer(http.FS(sub))
+		if static, err = pageFiles(sub); err != nil {
+			ln.Close()
+			return fmt.Errorf("cannot read the page's files: %v", err)
+		}
 	}
 	srv := &http.Server{
-		Handler:           app.handler(noCache(static)),
+		Handler:           app.handler(static),
 		ReadHeaderTimeout: 10 * time.Second,
 		// Requests end with ctx, so open live updates don't hold up the
 		// shutdown.
@@ -395,17 +399,13 @@ func healthcheck(addr string) int {
 	return 0
 }
 
-// noCache makes browsers check for a newer page after an update.
+// noCache serves the page from a folder, while working on it: browsers
+// check for a newer file every time.
 func noCache(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
-		switch {
-		case strings.HasSuffix(r.URL.Path, ".js"):
-			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		case strings.HasSuffix(r.URL.Path, ".woff2"):
-			w.Header().Set("Content-Type", "font/woff2")
-		case strings.HasSuffix(r.URL.Path, ".webmanifest"):
-			w.Header().Set("Content-Type", "application/manifest+json")
+		if kind := contentTypes[path.Ext(r.URL.Path)]; kind != "" {
+			w.Header().Set("Content-Type", kind)
 		}
 		h.ServeHTTP(w, r)
 	})
