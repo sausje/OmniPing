@@ -7,6 +7,7 @@ import { drawGraphCell, drawSpark, seriesSeg, LOG0, LOG1, niceCeil } from './gra
 import { fmtMs, fmtTime, fmtNum, fmtBytes, fmtDuration, fmtSpan, fmtSpanWords, fmtInterval, esc } from './fmt.js';
 import { icon, contextMenu, menuOpen, modal, modalOpen, promptDialog, setHTML, toast, errorToast, themeSwitch } from './ui.js';
 import { Timelines, SPANS, rangeText } from './timelines.js';
+import { liveHeadline } from './headline.js';
 import { openAddTargets, editTarget, deleteTarget, renameTarget, addComment, openMoveToGroup, moveGroup } from './targets-ui.js';
 
 const phone = window.matchMedia('(max-width: 760px)');
@@ -58,7 +59,7 @@ function visibleTargets() {
   return S.st.targets;
 }
 
-function groupsInOrder() {
+export function groupsInOrder() {
   const targets = S.st.targets;
   if (!targets.some(t => t.group)) return null;
   const names = [...S.st.groups];
@@ -77,6 +78,12 @@ function sortTargets(list, stats) {
   });
 }
 
+export const isFolded = g => M.collapsed.has(g);
+export function foldGroup(g) {
+  if (M.collapsed.has(g)) M.collapsed.delete(g); else M.collapsed.add(g);
+  setPref('collapsed', [...M.collapsed]);
+}
+
 async function setFocus(t) {
   if (t == null) { M.focus = null; M.focusData = null; return; }
   M.focus = { end: t };
@@ -92,15 +99,17 @@ async function setFocus(t) {
   M.focusData = new Map(res.series.filter(r => r.mode === 'raw').map(r => [r.id, r]));
 }
 
-function targetMenu(e, id, t, ctx) {
+/** The menu of a host. ctx is the classic table, whose columns and focus it can set. */
+export function targetMenu(e, id, t, ctx = null) {
   const tg = S.byId.get(id);
   if (!tg) return;
   const s = settings();
-  const items = [
+  const items = [...(ctx ? [
     { label: 'Customize view…', icon: 'list', action: () => columnsMenu(e.clientX, e.clientY) },
     { label: 'Graph current sample', check: s.drawCurrent, action: () => api.put('settings', { drawCurrent: !s.drawCurrent }).catch(errorToast) },
     { label: 'Graph min/max range', check: s.drawMinMax, action: () => api.put('settings', { drawMinMax: !s.drawMinMax }).catch(errorToast) },
     '-',
+  ] : []),
     { label: 'Add new ping target…', icon: 'plus', action: () => openAddTargets() },
     { label: 'Delete selected target', icon: 'trash', danger: true, action: () => deleteTarget(tg) },
     { label: 'Rename selected target…', icon: 'edit', action: () => renameTarget(tg) },
@@ -111,7 +120,7 @@ function targetMenu(e, id, t, ctx) {
     '-',
   ];
   if (t != null) {
-    items.push({ label: `Focus the table on ${fmtTime(t)}`, icon: 'focus', action: () => ctx.focusAt(t) });
+    if (ctx) items.push({ label: `Focus the table on ${fmtTime(t)}`, icon: 'focus', action: () => ctx.focusAt(t) });
     items.push({ label: 'Add comment here…', icon: 'note', action: () => addComment(id, t) });
   }
   items.push(
@@ -123,6 +132,56 @@ function targetMenu(e, id, t, ctx) {
   contextMenu(e.clientX, e.clientY, {
     header: `<div class="mh"><b>${esc(tg.name)}</b><span>${esc(addrOf(tg))}</span></div>`,
     items,
+  });
+}
+
+/** The menu of a group. */
+export function groupMenu(e, g) {
+  contextMenu(e.clientX, e.clientY, {
+    header: `<div class="mh"><b>${esc(g)}</b><span>group</span></div>`,
+    items: [
+      { label: 'Move targets into this group…', icon: 'tag', action: () => openMoveToGroup([], g) },
+      { label: 'Move group up', action: () => moveGroup(g, -1) },
+      { label: 'Move group down', action: () => moveGroup(g, 1) },
+      '-',
+      { label: 'Rename group…', icon: 'edit', action: async () => { const to = await promptDialog('Rename group', { label: 'Name', value: g }); if (to != null && to.trim() && to !== g) api.put('groups', { rename: { from: g, to: to.trim() } }).catch(errorToast); } },
+      { label: 'Ungroup these targets', icon: 'x', action: () => api.put('groups', { rename: { from: g, to: '' } }).catch(errorToast) },
+    ],
+  });
+}
+
+/** Drag the elements that match sel (with a data-id) into another order. */
+export function dragToReorder(root, sel, allowed = () => true) {
+  let dragId = null;
+  root.addEventListener('dragstart', e => {
+    const x = e.target.closest(sel);
+    if (!x || !allowed()) return;
+    dragId = x.dataset.id;
+    x.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragId);
+  });
+  root.addEventListener('dragover', e => {
+    const x = e.target.closest(sel);
+    if (!dragId || !x) return;
+    e.preventDefault();
+    root.querySelectorAll('.drop-before').forEach(y => y.classList.remove('drop-before'));
+    x.classList.add('drop-before');
+  });
+  root.addEventListener('dragend', () => {
+    dragId = null;
+    root.querySelectorAll('.dragging, .drop-before').forEach(y => y.classList.remove('dragging', 'drop-before'));
+  });
+  root.addEventListener('drop', e => {
+    const x = e.target.closest(sel);
+    if (!dragId || !x) return;
+    e.preventDefault();
+    if (x.dataset.id === dragId) return;
+    const ids = S.st.targets.map(t => t.id).filter(id => id !== dragId);
+    const moved = S.byId.get(dragId), over = S.byId.get(x.dataset.id), id = dragId;
+    ids.splice(ids.indexOf(x.dataset.id), 0, id);
+    const p = moved && over && moved.group !== over.group ? api.patch('targets/' + id, { group: over.group }) : Promise.resolve();
+    p.then(() => api.post('targets/order', { ids })).catch(errorToast);
   });
 }
 
@@ -194,7 +253,7 @@ export function mount(root, opts = {}) {
     <div class="banner" data-ping-err hidden></div>
     ${opts.timelinesOnly ? '' : `<section class="upper" style="${pref('upperH', 0) ? `height:${pref('upperH', 0)}px` : 'max-height:46vh'}">
       <div class="paneh">
-        <h2>Targets</h2>
+        <h2 class="hl" data-headline></h2>
         <button type="button" class="chip" data-focus-chip></button>
         <span class="hint mono hide-md" data-sample-set></span>
         <span data-alert-chips style="display:contents"></span>
@@ -346,6 +405,8 @@ export function mount(root, opts = {}) {
   }
 
   function header() {
+    const hl = q('[data-headline]'), h = liveHeadline();
+    if (hl) { drawHeadline(hl, h); hl.title = h.sub; }
     const chip = q('[data-focus-chip]');
     if (!chip) return;
     const s = settings();
@@ -366,12 +427,13 @@ export function mount(root, opts = {}) {
     if (ss) ss.textContent = isFinite(from) ? `Sample set: ${rangeText(from, to)}` : '';
     const ac = q('[data-alert-chips]');
     if (ac) {
-      const act = S.active.slice(0, 3);
+      const list = S.active.filter(a => a.target ? a.target !== h.target : a.ruleName !== h.title); // the headline says it
+      const act = list.slice(0, 3);
       setHTML(ac, act.map(a => {
         if (!a.target) return `<a class="chip bad" href="#/alerts/${a.rule}" title="${esc(a.reason)}"><span class="sd bad" style="width:7px;height:7px;box-shadow:none"></span>${esc(a.ruleName)}</a>`;
         const t = S.byId.get(a.target);
         return t ? `<a class="chip bad" href="#/target/${a.target}" title="${esc(a.reason)}"><span class="sd bad" style="width:7px;height:7px;box-shadow:none"></span>${esc(t.name)}: ${esc(firstReason(a.reason))}</a>` : '';
-      }).join('') + (S.active.length > 3 ? `<a class="chip bad" href="#/alerts">+${S.active.length - 3} more</a>` : ''));
+      }).join('') + (list.length > 3 ? `<a class="chip bad" href="#/alerts">+${list.length - 3} more</a>` : ''));
     }
     const lg = q('[data-legend]');
     if (lg) setHTML(lg, s.showLegend ? `<span class="legend hide-md" title="Latency colours (Settings → Display)"><span class="g">0–${s.warnMs} ms</span><span class="w">${s.warnMs + 1}–${s.critMs} ms</span><span class="c">${s.critMs + 1}+ ms</span></span>` : '');
@@ -480,8 +542,7 @@ export function mount(root, opts = {}) {
     const grp = e.target.closest('tr.grp');
     if (grp) {
       const g = grp.dataset.group;
-      if (M.collapsed.has(g)) M.collapsed.delete(g); else M.collapsed.add(g);
-      setPref('collapsed', [...M.collapsed]);
+      foldGroup(g);
       rebuild();
       return;
     }
@@ -508,54 +569,13 @@ export function mount(root, opts = {}) {
     const grp = e.target.closest('tr.grp');
     if (grp) {
       e.preventDefault();
-      const g = grp.dataset.group;
-      if (!g) return;
-      contextMenu(e.clientX, e.clientY, {
-        header: `<div class="mh"><b>${esc(g)}</b><span>group</span></div>`,
-        items: [
-          { label: 'Move targets into this group…', icon: 'tag', action: () => openMoveToGroup([], g) },
-          { label: 'Move group up', action: () => moveGroup(g, -1) },
-          { label: 'Move group down', action: () => moveGroup(g, 1) },
-          '-',
-          { label: 'Rename group…', icon: 'edit', action: async () => { const to = await promptDialog('Rename group', { label: 'Name', value: g }); if (to != null && to.trim() && to !== g) api.put('groups', { rename: { from: g, to: to.trim() } }).catch(errorToast); } },
-          { label: 'Ungroup these targets', icon: 'x', action: () => api.put('groups', { rename: { from: g, to: '' } }).catch(errorToast) },
-        ],
-      });
+      if (grp.dataset.group) groupMenu(e, grp.dataset.group);
     }
   });
   q('[data-scale]').addEventListener('change', e => api.put('settings', { scaleMode: e.target.value }).catch(errorToast));
 
-  // drag rows to reorder (when the table is in manual order)
-  let dragId = null;
-  root.addEventListener('dragstart', e => {
-    const tr = e.target.closest('tr.row');
-    if (!tr || M.sort) return;
-    dragId = tr.dataset.id;
-    tr.classList.add('dragging');
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', dragId);
-  });
-  root.addEventListener('dragover', e => {
-    const tr = e.target.closest('tr.row');
-    if (!dragId || !tr) return;
-    e.preventDefault();
-    root.querySelectorAll('.drop-before').forEach(x => x.classList.remove('drop-before'));
-    tr.classList.add('drop-before');
-  });
-  root.addEventListener('dragend', () => {
-    dragId = null;
-    root.querySelectorAll('.dragging, .drop-before').forEach(x => x.classList.remove('dragging', 'drop-before'));
-  });
-  root.addEventListener('drop', e => {
-    const tr = e.target.closest('tr.row');
-    if (!dragId || !tr) return;
-    e.preventDefault();
-    const ids = S.st.targets.map(t => t.id).filter(id => id !== dragId);
-    const moved = S.byId.get(dragId), over = S.byId.get(tr.dataset.id);
-    ids.splice(ids.indexOf(tr.dataset.id), 0, dragId);
-    const p = moved && over && moved.group !== over.group ? api.patch('targets/' + dragId, { group: over.group }) : Promise.resolve();
-    p.then(() => api.post('targets/order', { ids })).catch(errorToast);
-  });
+  // in manual order, rows can be dragged
+  dragToReorder(root, 'tr.row', () => !M.sort);
 
   // splitter
   const split = q('[data-splitter]');
@@ -595,7 +615,7 @@ export function mount(root, opts = {}) {
     const t = performance.now();
     if (t - lastTable > 200) {
       lastTable = t;
-      if (!M.focus) updateTable(news);
+      if (!M.focus) updateTable(news); else header();
       news = new Set();
       if (t - lastSort > 5000) { lastSort = t; resort(); }
     }
@@ -607,7 +627,7 @@ export function mount(root, opts = {}) {
   offs.push(on('active', () => header()));
   offs.push(on('theme', () => { updateTable(); tl.request('graphs'); }));
   offs.push(on('info', () => status()));
-  offs.push(on('conn', () => status()));
+  offs.push(on('conn', () => { status(); header(); }));
   const tick = setInterval(() => { if (tl.live()) tl.request('graphs'); }, 1000);
   const ro = new ResizeObserver(() => { tl.request('graphs'); updateTable(); });
   ro.observe(q('.lower'));
@@ -626,13 +646,19 @@ export function mount(root, opts = {}) {
   };
 }
 
+/** The headline with its dot; it links to the host it is about. */
+export function drawHeadline(node, h) {
+  const inner = `<span class="sd ${h.level}"></span><span>${esc(h.title)}</span>`;
+  setHTML(node, h.target ? `<a href="#/target/${h.target}">${inner}</a>` : inner);
+}
+
 function firstReason(r) { return (r || '').split(',')[0] || 'problem'; }
 
 // ---------- phone ----------
 function mountPhone(root) {
   const offs = [];
   const K = () => settings().samplesToInclude;
-  root.innerHTML = `<div class="msum" data-sum></div><div class="mlist" data-list></div>`;
+  root.innerHTML = `<div class="mhl"><h1 class="hl" data-headline></h1><p data-sub></p></div><div class="msum" data-sum></div><div class="mlist" data-list></div>`;
   const list = root.querySelector('[data-list]');
 
   function build() {
@@ -658,6 +684,9 @@ function mountPhone(root) {
 
   function update() {
     if (document.hidden) return;
+    const h = liveHeadline();
+    drawHeadline(root.querySelector('[data-headline]'), h);
+    root.querySelector('[data-sub]').textContent = h.sub;
     let ok = 0, lossy = 0, down = 0;
     const span = 5 * 60e3, t1 = now(), t0 = t1 - span;
     for (const r of list.querySelectorAll('.mrow')) {

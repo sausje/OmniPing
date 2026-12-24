@@ -41,6 +41,10 @@ export function setPref(key, v) {
   try { localStorage.setItem('op-' + key, JSON.stringify(v)); } catch { /* storage off */ }
 }
 
+/** Which layout this browser shows: 'classic' or 'new'. */
+export const layout = () => pref('layout', 'classic') === 'new' ? 'new' : 'classic';
+export function setLayout(v) { setPref('layout', v); emit('layout', v); }
+
 /** Sorted ping results of one target. r < 0 means lost. */
 export class Series {
   constructor() { this.t = []; this.r = []; }

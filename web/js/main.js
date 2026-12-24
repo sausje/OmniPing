@@ -1,12 +1,13 @@
 // OmniPing in the browser: boots the app, draws the top bar and routes
 // between the monitor, target history, alerts and settings pages.
 
-import { S, on, connect, pref, trimBuffers, settings } from './store.js';
+import { S, on, connect, pref, trimBuffers, settings, layout } from './store.js';
 import { api } from './api.js';
 import { fmtInterval, esc } from './fmt.js';
 import { LOGO, icon, el, themeSwitch, toast, chime, unlockAudio, setAlertBadge, setHTML, errorToast, promptDialog, confirmDialog, modalOpen } from './ui.js';
 import { refreshPalette } from './graphs.js';
 import * as monitor from './monitor.js';
+import * as overview from './overview.js';
 import * as targetPage from './target.js';
 import * as alertsPage from './alerts.js';
 import * as settingsPage from './settings.js';
@@ -30,6 +31,7 @@ function render() {
   current = null;
   const app = document.getElementById('app');
   app.innerHTML = '';
+  app.classList.toggle('new', layout() === 'new' && r.name !== 'pop');
   if (r.name === 'pop') { current = monitor.mountPop(app, r.arg); return; }
   app.append(topbar(r.name));
   const view = el('<div class="view"></div>');
@@ -39,6 +41,7 @@ function render() {
     else if (r.name === 'alerts') current = alertsPage.mount(view, r.arg, r.arg2);
     else if (r.name === 'settings') current = settingsPage.mount(view, r.arg);
     else if (r.name === 'report') current = reportPage.mount(view);
+    else if (layout() === 'new') current = overview.mount(view);
     else if (r.name === 'timelines') current = monitor.mount(view, { timelinesOnly: monitor.isPhone() });
     else current = monitor.mount(view, {});
   } catch (err) {
@@ -55,11 +58,20 @@ function selectOptions(values, cur, fmt) {
 
 function topbar(page) {
   const s = settings();
-  const bar = el(`<header class="topbar">
-    <a class="brand" href="#/" title="OmniPing">${LOGO}<span>OmniPing</span></a>
+  const brand = `<a class="brand" href="#/" title="OmniPing">${LOGO}<span>OmniPing</span></a>`;
+  const run = '<button class="btn hide-sm" data-run></button>', live = '<span class="live" data-live-state></span>';
+  const link = (href, on, ic, label, title = label, extra = '') => `<a class="navbtn hide-sm ${on ? 'on' : ''}" href="${href}" title="${title}">${icon(ic)}<span class="hide-tb">${label}</span>${extra}</a>`;
+  const nav = `${link('#/', ['monitor', 'timelines', 'target'].includes(page), 'chart', 'Monitor')}
+    <button class="navbtn" data-add-dialog title="Add targets or scan the network">${icon('radar')}<span class="hide-tb">Add & scan</span></button>
+    ${link('#/alerts', page === 'alerts', 'bell', 'Alerts', 'Alerts', '<span class="badge" data-badge hidden></span>')}
+    ${link('#/report', page === 'report', 'file', 'Report', 'Report: uptime, loss and outages')}
+    ${link('#/settings', page === 'settings', 'gear', 'Settings')}`;
+  const update = '<a class="update-pill" href="#/settings/about" data-update hidden></a>';
+  const theme = `<span class="hide-sm" style="display:contents">${themeSwitch()}</span>`;
+  // The new layout has the same parts in a column on the left.
+  const bar = el(`<header class="topbar">${layout() === 'new' ? `${brand}${live}<nav class="rail" aria-label="Pages">${nav}</nav><span class="spacer"></span>${update}${run}${theme}` : `${brand}
     <span class="vsep hide-sm"></span>
-    <button class="btn hide-sm" data-run></button>
-    <span class="live" data-live-state></span>
+    ${run}${live}
     <span class="vsep hide-lg"></span>
     <label class="field hide-lg"><span class="lbl">Ping interval</span>
       <select class="input mono" data-interval style="height:30px">${selectOptions(INTERVALS, s.intervalMs, fmtInterval)}</select></label>
@@ -71,13 +83,7 @@ function topbar(page) {
       <button class="btn primary" title="Add target (Enter)">+</button>
     </form>
     <span class="spacer"></span>
-    <a class="navbtn hide-sm ${page === 'monitor' || page === 'target' ? 'on' : ''}" href="#/" title="Monitor">${icon('chart')}<span class="hide-tb">Monitor</span></a>
-    <button class="navbtn" data-add-dialog title="Add targets or scan the network">${icon('radar')}<span class="hide-tb">Add & scan</span></button>
-    <a class="navbtn hide-sm ${page === 'alerts' ? 'on' : ''}" href="#/alerts" title="Alerts">${icon('bell')}<span class="hide-tb">Alerts</span><span class="badge" data-badge hidden></span></a>
-    <a class="navbtn hide-sm ${page === 'report' ? 'on' : ''}" href="#/report" title="Report: uptime, loss and outages">${icon('file')}<span class="hide-tb">Report</span></a>
-    <a class="navbtn hide-sm ${page === 'settings' ? 'on' : ''}" href="#/settings" title="Settings">${icon('gear')}<span class="hide-tb">Settings</span></a>
-    <a class="update-pill" href="#/settings/about" data-update hidden></a>
-    <span class="hide-sm" style="display:contents">${themeSwitch()}</span>
+    ${nav}${update}${theme}`}
   </header>`);
 
   bar.querySelector('[data-run]').addEventListener('click', () => {
@@ -89,11 +95,12 @@ function topbar(page) {
     if (v != null && +v > 0) api.put('settings', { [key]: toValue(v) }).catch(errorToast);
     else sel.value = String(settings()[key]);
   };
+  bar.querySelector('[data-add-dialog]').addEventListener('click', () => openAddTargets(S.st.targets.length ? 'single' : 'scan'));
+  if (layout() === 'new') return bar;
   const iv = bar.querySelector('[data-interval]');
   iv.addEventListener('change', () => custom(iv, 'intervalMs', 'Custom ping interval', 'Milliseconds between pings to each target (100 or more)', v => Math.round(+v)));
   const sm = bar.querySelector('[data-samples]');
   sm.addEventListener('change', () => custom(sm, 'samplesToInclude', 'Samples to include', 'Number of recent samples the table statistics use', v => Math.round(+v)));
-  bar.querySelector('[data-add-dialog]').addEventListener('click', () => openAddTargets(S.st.targets.length ? 'single' : 'scan'));
   const form = bar.querySelector('[data-addbox]');
   const input = form.querySelector('input');
   form.querySelector('datalist').innerHTML = pref('history', []).map(h => `<option value="${esc(h)}">`).join('');
@@ -140,9 +147,9 @@ function updateTopbar() {
 
 function tabbar(page) {
   const n = S.active.length;
-  return el(`<nav class="tabbar" aria-label="Sections">
+  return el(`<nav class="tabbar" aria-label="Sections" style="grid-template-columns:repeat(${layout() === 'new' ? 4 : 5},1fr)">
     <a href="#/" class="${page === 'monitor' || page === 'target' ? 'on' : ''}">${icon('list')}Targets</a>
-    <a href="#/timelines" class="${page === 'timelines' ? 'on' : ''}">${icon('chart')}Timelines</a>
+    ${layout() === 'new' ? '' : `<a href="#/timelines" class="${page === 'timelines' ? 'on' : ''}">${icon('chart')}Timelines</a>`}
     <a href="#/alerts" class="${page === 'alerts' ? 'on' : ''}">${icon('bell')}Alerts<span class="badge" data-badge ${n ? '' : 'hidden'}>${n}</span></a>
     <a href="#/report" class="${page === 'report' ? 'on' : ''}">${icon('file')}Report</a>
     <a href="#/settings" class="${page === 'settings' ? 'on' : ''}">${icon('gear')}Settings</a>
@@ -166,6 +173,7 @@ on('state', () => {
   if (!booted) { booted = true; render(); return; }
   updateTopbar();
 });
+on('layout', render);
 on('active', updateTopbar);
 on('info', updateTopbar);
 on('conn', updateTopbar);

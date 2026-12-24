@@ -33,6 +33,15 @@ The times follow the server's clock; in Docker, set `TZ`.
 
 A ping that gets no answer within the timeout counts as lost. The default is 2000 ms. While a ping waits for its answer, newer results for that target are held back, so a short timeout keeps its graph current. Change it under **Settings → Packet**.
 
+## Two layouts
+
+Choose one under **Settings → Display → Layout**. Every browser keeps its own choice, so a phone and a PC can differ.
+
+- **Classic**: a table with the numbers on top, the timelines below it.
+- **New**: one list with a timeline in every row. The strip at the top is the last week, with a mark where hosts lost pings (red) or got slow (amber); click or drag it to move the whole screen to that time. Click a host for its details beside the list. The box at the top right finds a host, or adds what you typed when there is none.
+
+Both start with a sentence that says how things are, like "Home server isn't answering".
+
 ## Looking at the results
 
 - **Timelines.** The wheel scrolls through time, Ctrl + wheel zooms, Shift + wheel scrolls the list. Double-click a moment to see the table as it was then. Shift + drag across a timeline to inspect that period: its numbers, a bigger graph, and which other hosts lost pings then. Click a red mark to see what happened at that moment.
