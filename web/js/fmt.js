@@ -66,6 +66,13 @@ export function fmtDuration(ms) {
   return `${Math.floor(h / 24)} days ${h % 24} h`;
 }
 
+/** A span in words: 5 minutes, 1 hour, 7 days. */
+export function fmtSpanWords(sec) {
+  const [n, unit] = sec < 60 ? [sec, 'second'] : sec < 3600 ? [sec / 60, 'minute'] : sec < 86400 * 2 ? [sec / 3600, 'hour'] : [sec / 86400, 'day'];
+  const v = +n.toFixed(1);
+  return `${v} ${unit}${v === 1 ? '' : 's'}`;
+}
+
 /** Short span label: 30 s, 5 min, 1 h, 7 d. */
 export function fmtSpan(sec) {
   if (sec < 60) return `${sec} s`;

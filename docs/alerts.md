@@ -6,6 +6,8 @@ A rule has conditions and actions. The conditions are packet loss, average laten
 
 A rule watches all targets, or the targets and groups you pick. Under **Except** you leave some out, like a PC that is off at night.
 
+Alerts go by what OmniPing measured itself. After its computer slept or OmniPing was stopped, the network first gets 20 seconds to come up, and pings lost while a target was expected to be off don't count. An alert that was firing when OmniPing restarted goes on where it left off.
+
 ## Outage rules
 
 Tick **Treat these targets as one** and the rule only fires when all of its targets fail at the same time. While it fires, other alerts for those targets are held back. **+ Internet outage rule** sets one up for your Internet group. It sends phone notifications once the connection is back, since they can't arrive before that, with a message like "The internet was down for 12 min (14:03 – 14:15)".
@@ -24,7 +26,7 @@ Add channels under **Settings → Notifications**:
 - **Windows notification**, in the Windows app
 - **Run a script**, off unless OmniPing is started with `OMNIPING_ALLOW_SCRIPTS=true`. The script gets the alert in environment variables (`OMNIPING_EVENT`, `OMNIPING_TITLE`, `OMNIPING_MESSAGE`, `OMNIPING_TARGET`, `OMNIPING_IP` and more).
 
-A notification that can't be sent, because the internet is down for example, is retried for up to six hours.
+A notification that can't be sent, because the internet is down for example, is retried for up to six hours. Messages of one channel arrive in the order they were made.
 
 ## ntfy on your phone and PC
 

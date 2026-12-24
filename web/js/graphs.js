@@ -38,10 +38,15 @@ export function tickStep(spanMs, px, minGap = 80) {
 }
 /** Tick times aligned to the local clock (whole minutes, hours, midnights). */
 export function ticks(from, to, step) {
-  const off = -new Date(from).getTimezoneOffset() * 60000;
+  const offAt = t => -new Date(t).getTimezoneOffset() * 60000;
   const out = [];
-  for (let t = Math.ceil((from + off) / step) * step - off; t <= to; t += step) out.push(t);
-  return out;
+  let off = offAt(from);
+  for (let local = Math.ceil((from + off) / step) * step; ; local += step) {
+    off = offAt(local - off); // changes when summer time starts or ends in between
+    const t = local - off;
+    if (t > to) return out;
+    if (t >= from && !(t <= out[out.length - 1])) out.push(t);
+  }
 }
 export function tickLabel(t, step) {
   const d = new Date(t);
@@ -541,7 +546,10 @@ export function drawOverview(cv, src, from, to, win, s) {
     const x = X(t);
     if (x < L) continue;
     c.fillRect(Math.round(x), T, 1, ph + 4);
-    c.fillText(`${fmtWeekday(t)} ${new Date(t).getDate()}`, x + 4, H - 6);
+    // On a phone there is only room for the day's name, or not even that.
+    const room = pw * 86400e3 / (to - from) - 6;
+    const lab = [`${fmtWeekday(t)} ${new Date(t).getDate()}`, fmtWeekday(t), ''].find(l => c.measureText(l).width <= room);
+    if (lab) c.fillText(lab, x + 4, H - 6);
   }
   if (win) {
     const x0 = Math.max(L, X(win[0])), x1 = Math.min(L + pw, X(win[1]));

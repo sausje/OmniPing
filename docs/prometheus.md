@@ -1,6 +1,6 @@
 # Prometheus and Grafana
 
-`/metrics` serves, for each target, whether its last ping got a reply, the round-trip time, and the packet loss, average and jitter over the "samples to include" set in the top bar. Add it to Prometheus:
+`/metrics` serves, for each target, whether its last ping got a reply, the round-trip time, and the packet loss, average and jitter over the "samples to include" set above the target table. Add it to Prometheus:
 
 ```yaml
 scrape_configs:

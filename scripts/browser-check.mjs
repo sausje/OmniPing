@@ -107,13 +107,15 @@ async function main() {
       await cdp.send('Page.navigate', { url: base + r });
       await sleep(1500);
       const res = await cdp.send('Runtime.evaluate', {
-        expression: `({ text: document.body.innerText.slice(0, 4000), shown: !!document.querySelector('#app')?.children.length })`,
+        expression: `({ text: document.body.innerText.slice(0, 4000), shown: !!document.querySelector('#app')?.children.length,
+          wide: [...document.querySelectorAll('.view, .page-scroll, .st-main, .mlist, .al-layout, .al-main')].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className).join(', ') })`,
         returnByValue: true,
       });
       const page = res.result?.result?.value || {};
       // In this plain server mode the app settings answer 404 by design.
       const found = errors.filter(e => !(e.includes('/api/app') && e.includes('404')));
       if (!page.shown) found.push('nothing was drawn');
+      if (page.wide) found.push('wider than the screen: ' + page.wide);
       if (/could not be shown/i.test(page.text || '')) found.push('the page says it could not be shown: ' + page.text.match(/could not be shown[^\n]*\n?[^\n]*/i)[0].replace(/\s+/g, ' '));
       const line = `${size.padEnd(7)} ${r}`;
       if (found.length) { failures.push(`${line}\n    ${[...new Set(found)].join('\n    ')}`); console.log(`FAIL ${line}`); } else console.log(`ok   ${line}`);

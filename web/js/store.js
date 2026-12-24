@@ -168,16 +168,25 @@ export async function ensureLive(ms) {
   emit('backfill');
 }
 
+// Pages don't draw while their tab is hidden; catch up when it shows again.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.st) emit('backfill'); });
+
 export function trimBuffers() {
   const cut = now() - keepMs;
   for (const s of S.series.values()) s.trim(cut);
 }
 
+let retries = 0, version = '';
 export function connect() {
   const es = new EventSource('api/stream');
   const json = e => JSON.parse(e.data);
   es.addEventListener('hello', async e => {
-    S.offset = json(e).now - Date.now();
+    const hi = json(e);
+    // OmniPing was updated while this page was open: it needs the new page.
+    if (version && hi.version !== version) emit('updated', hi.version);
+    version = hi.version;
+    retries = 0;
+    S.offset = hi.now - Date.now();
     S.connected = true;
     emit('conn', true);
     try { await reload(); } catch (err) { console.error(err); }
@@ -217,6 +226,9 @@ export function connect() {
     if (S.connected) { S.connected = false; emit('conn', false); }
     // A live connection refused for want of a password doesn't come back.
     fetch('api/info', { cache: 'no-store' }).then(r => { if (r.status === 401) location.href = 'login'; }).catch(() => {});
+    // The browser tries again by itself, except after an error answer, like
+    // the 502 of a reverse proxy while OmniPing restarts.
+    if (es.readyState === EventSource.CLOSED) setTimeout(connect, Math.min(30e3, 2e3 * 2 ** retries++));
   };
   return es;
 }

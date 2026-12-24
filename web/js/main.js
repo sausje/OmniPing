@@ -1,10 +1,10 @@
 // OmniPing in the browser: boots the app, draws the top bar and routes
 // between the monitor, target history, alerts and settings pages.
 
-import { S, on, emit, connect, pref, setPref, trimBuffers, settings, now } from './store.js';
+import { S, on, connect, pref, trimBuffers, settings } from './store.js';
 import { api } from './api.js';
 import { fmtInterval, esc } from './fmt.js';
-import { LOGO, icon, el, themeSwitch, toast, chime, unlockAudio, setAlertBadge, errorToast, promptDialog, modalOpen } from './ui.js';
+import { LOGO, icon, el, themeSwitch, toast, chime, unlockAudio, setAlertBadge, setHTML, errorToast, promptDialog, confirmDialog, modalOpen } from './ui.js';
 import { refreshPalette } from './graphs.js';
 import * as monitor from './monitor.js';
 import * as targetPage from './target.js';
@@ -56,28 +56,28 @@ function selectOptions(values, cur, fmt) {
 function topbar(page) {
   const s = settings();
   const bar = el(`<header class="topbar">
-    <a class="brand" href="#/" title="OmniPing">${LOGO}<span class="hide-sm">OmniPing</span></a>
+    <a class="brand" href="#/" title="OmniPing">${LOGO}<span>OmniPing</span></a>
     <span class="vsep hide-sm"></span>
     <button class="btn hide-sm" data-run></button>
     <span class="live" data-live-state></span>
-    <span class="vsep hide-md"></span>
-    <label class="field hide-tb"><span class="lbl">Ping interval</span>
+    <span class="vsep hide-lg"></span>
+    <label class="field hide-lg"><span class="lbl">Ping interval</span>
       <select class="input mono" data-interval style="height:30px">${selectOptions(INTERVALS, s.intervalMs, fmtInterval)}</select></label>
-    <label class="field hide-tb"><span class="lbl">Samples to include</span>
+    <label class="field hide-lg"><span class="lbl">Samples to include</span>
       <select class="input mono" data-samples style="height:30px">${selectOptions(SAMPLES, s.samplesToInclude, v => String(v))}</select></label>
     <form class="addbox hide-sm" data-addbox>
-      <input class="input" list="op-history" placeholder="Enter new target: IP or name, then an alias" aria-label="Enter new target">
+      <input class="input" list="op-history" placeholder="IP address or name" title="An IP address or name, then an alias if you like: 192.168.1.20 NAS" aria-label="Enter new target">
       <datalist id="op-history"></datalist>
       <button class="btn primary" title="Add target (Enter)">+</button>
     </form>
     <span class="spacer"></span>
-    <a class="navbtn hide-sm ${page === 'monitor' || page === 'target' ? 'on' : ''}" href="#/" title="Monitor">${icon('chart')}<span class="hide-lg">Monitor</span></a>
-    <button class="navbtn" data-add-dialog title="Add targets or scan the network">${icon('radar')}<span class="hide-lg">Add & scan</span></button>
-    <a class="navbtn hide-sm ${page === 'alerts' ? 'on' : ''}" href="#/alerts" title="Alerts">${icon('bell')}<span class="hide-lg">Alerts</span><span class="badge" data-badge hidden></span></a>
-    <a class="navbtn hide-sm ${page === 'report' ? 'on' : ''}" href="#/report" title="Report: uptime, loss and outages">${icon('file')}<span class="hide-lg">Report</span></a>
-    <a class="navbtn hide-sm ${page === 'settings' ? 'on' : ''}" href="#/settings" title="Settings">${icon('gear')}<span class="hide-lg">Settings</span></a>
+    <a class="navbtn hide-sm ${page === 'monitor' || page === 'target' ? 'on' : ''}" href="#/" title="Monitor">${icon('chart')}<span class="hide-tb">Monitor</span></a>
+    <button class="navbtn" data-add-dialog title="Add targets or scan the network">${icon('radar')}<span class="hide-tb">Add & scan</span></button>
+    <a class="navbtn hide-sm ${page === 'alerts' ? 'on' : ''}" href="#/alerts" title="Alerts">${icon('bell')}<span class="hide-tb">Alerts</span><span class="badge" data-badge hidden></span></a>
+    <a class="navbtn hide-sm ${page === 'report' ? 'on' : ''}" href="#/report" title="Report: uptime, loss and outages">${icon('file')}<span class="hide-tb">Report</span></a>
+    <a class="navbtn hide-sm ${page === 'settings' ? 'on' : ''}" href="#/settings" title="Settings">${icon('gear')}<span class="hide-tb">Settings</span></a>
     <a class="update-pill" href="#/settings/about" data-update hidden></a>
-    ${themeSwitch()}
+    <span class="hide-sm" style="display:contents">${themeSwitch()}</span>
   </header>`);
 
   bar.querySelector('[data-run]').addEventListener('click', () => {
@@ -120,7 +120,7 @@ function updateTopbar() {
     const n = S.st.targets.filter(t => !t.paused).length;
     const [cls, text] = !S.connected ? ['bad', 'Reconnecting…'] : S.st.info.pingerError ? ['bad', 'Pinging unavailable']
       : !s.running ? ['off', 'Stopped'] : ['', `Pinging ${n} target${n === 1 ? '' : 's'}`];
-    live.innerHTML = `<span class="pulse ${cls}"></span><span class="live-t">${text}</span>`;
+    setHTML(live, `<span class="pulse ${cls}"></span><span class="live-t">${text}</span>`);
     live.title = text;
   }
   const iv = document.querySelector('[data-interval]');
@@ -170,7 +170,24 @@ on('active', updateTopbar);
 on('info', updateTopbar);
 on('conn', updateTopbar);
 on('theme', () => { refreshPalette(); });
-window.addEventListener('hashchange', render);
+// Leaving a page with changes that aren't saved asks first.
+let asking = false;
+window.addEventListener('hashchange', async e => {
+  if (!current?.unsaved?.()) { render(); return; }
+  history.replaceState(null, '', e.oldURL);
+  if (asking) return;
+  asking = true;
+  const go = await confirmDialog('Discard your changes?', { title: 'Not saved yet', ok: 'Discard', danger: true });
+  asking = false;
+  if (!go) return;
+  current.unsaved = null;
+  if (location.href === e.newURL) render(); else location.href = e.newURL;
+});
+window.addEventListener('beforeunload', e => { if (current?.unsaved?.()) e.preventDefault(); });
+on('updated', v => {
+  if (!modalOpen() && !current?.unsaved?.()) { location.reload(); return; }
+  toast(`OmniPing was updated to ${v}`, 'Click here to load the new page.', { timeout: 0, onClick: () => location.reload() });
+});
 let wasPhone = monitor.isPhone();
 window.addEventListener('resize', () => {
   if (monitor.isPhone() !== wasPhone) { wasPhone = monitor.isPhone(); render(); }

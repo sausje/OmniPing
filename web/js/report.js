@@ -11,7 +11,7 @@ import { traceBlock } from './alerts.js';
 const PERIODS = [['1', '24 hours'], ['7', '7 days'], ['30', '30 days'], ['custom', 'Custom']];
 const DAY = 86_400_000;
 
-const pct = (v, d = 2) => v == null ? '—' : (v >= 99.995 && v < 100 ? '99.99' : v.toFixed(d)).replace(/\.?0+$/, '') + '%';
+const pct = (v, d = 2) => v == null ? '—' : v > 0 && v < 0.5 * 10 ** -d ? `&lt;${10 ** -d}%` : (v >= 99.995 && v < 100 ? '99.99' : v.toFixed(d)).replace(/\.?0+$/, '') + '%';
 const ms = v => v == null || v < 0 ? '—' : fmtMs(v) + ' ms';
 const dur = v => v > 0 ? fmtDuration(v) : '—';
 
@@ -30,7 +30,7 @@ export function mount(root) {
     except: { targets: [], groups: [], ...pref('reportExcept', {}) },
     minLost: pref('reportMinLost', 3),
     from: null, to: null,
-    data: null, loading: false,
+    data: null, turn: 0,
   };
   const end = now();
   R.to = end; R.from = end - 7 * DAY;
@@ -128,19 +128,21 @@ export function mount(root) {
       R.to = Math.min(now(), new Date(q('#rp-to').value).getTime());
       if (!(R.from < R.to)) { errorToast(new Error('Pick a "from" before the "to".')); return; }
     } else { R.to = now(); R.from = R.to - +R.period * DAY; }
-    R.loading = true;
+    const turn = ++R.turn; // a newer choice wins, whichever answer comes first
     out.innerHTML = `<div class="empty"><p>${icon('history')} Going through ${ids.length} target${ids.length === 1 ? '' : 's'}… a month of history can take a few seconds on a Raspberry Pi.</p></div>`;
     q('[data-csv]').disabled = q('[data-print]').disabled = true;
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
       const qs = new URLSearchParams({ from: Math.round(R.from), to: Math.round(R.to), ids: ids.join(','), minLost: R.minLost, tz });
-      R.data = await api.get('report?' + qs);
+      const data = await api.get('report?' + qs);
+      if (turn !== R.turn) return;
+      R.data = data;
       render();
       q('[data-csv]').disabled = q('[data-print]').disabled = false;
     } catch (err) {
+      if (turn !== R.turn) return;
       out.innerHTML = `<div class="empty"><p class="err-text">${esc(err.message)}</p></div>`;
     }
-    R.loading = false;
   }
 
   function render() {
@@ -236,7 +238,7 @@ export function mount(root) {
   /** Every outage, newest first; "all at once" outages are listed too. */
   function outageList(d) {
     const list = [];
-    for (const t of d.targets) for (const o of t.outages) list.push({ ...o, name: t.name });
+    for (const t of d.targets) for (const o of t.outages) list.push({ ...o, name: t.name, address: t.address });
     for (const o of d.together) list.push({ ...o, all: true });
     return list.sort((a, b) => b.start - a.start || (b.all ? 1 : 0) - (a.all ? 1 : 0));
   }
@@ -247,8 +249,7 @@ export function mount(root) {
     const lines = [['start', 'end', 'duration_s', 'target', 'address', 'pings_lost'].join(',')];
     const quote = s => `"${String(s).replace(/"/g, '""')}"`;
     for (const o of outageList(d).reverse()) {
-      const t = d.targets.find(x => x.name === o.name);
-      lines.push([iso(o.start), iso(o.end), ((o.end - o.start) / 1000).toFixed(1), quote(o.all ? 'All selected targets' : o.name), quote(o.all ? '' : t?.address || ''), o.lost || ''].join(','));
+      lines.push([iso(o.start), iso(o.end), ((o.end - o.start) / 1000).toFixed(1), quote(o.all ? 'All selected targets' : o.name), quote(o.address || ''), o.lost || ''].join(','));
     }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv' }));

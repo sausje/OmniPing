@@ -4,8 +4,8 @@
 import { S, on, series, settings, intervalOf, lastStats, statsOf, level, latencyClass, pref, setPref, now, ensureLive, addrOf } from './store.js';
 import { api, fetchSamples } from './api.js';
 import { drawGraphCell, drawSpark, seriesSeg, LOG0, LOG1, niceCeil } from './graphs.js';
-import { fmtMs, fmtTime, fmtNum, fmtBytes, fmtDuration, fmtSpan, esc } from './fmt.js';
-import { icon, contextMenu, promptDialog, toast, errorToast, themeSwitch } from './ui.js';
+import { fmtMs, fmtTime, fmtNum, fmtBytes, fmtDuration, fmtSpan, fmtSpanWords, fmtInterval, esc } from './fmt.js';
+import { icon, contextMenu, menuOpen, modal, modalOpen, promptDialog, setHTML, toast, errorToast, themeSwitch } from './ui.js';
 import { Timelines, SPANS, rangeText } from './timelines.js';
 import { openAddTargets, editTarget, deleteTarget, renameTarget, addComment, openMoveToGroup, moveGroup } from './targets-ui.js';
 
@@ -141,6 +141,36 @@ function columnsMenu(x, y) {
   });
 }
 
+const SAMPLES = [5, 10, 20, 30, 60, 100, 300, 600, 3600];
+
+/** How many samples the table looks at. */
+function samplesMenu(x, y) {
+  const cur = settings().samplesToInclude;
+  const set = n => api.put('settings', { samplesToInclude: n }).catch(errorToast);
+  const list = SAMPLES.includes(cur) ? SAMPLES : [...SAMPLES, cur].sort((a, b) => a - b);
+  contextMenu(x, y, {
+    header: '<div class="mh"><b>Samples to include</b><span>in the table’s statistics</span></div>',
+    items: [...list.map(n => ({ label: String(n), check: n === cur, action: () => set(n) })), '-',
+      { label: 'Another number…', check: false, action: async () => {
+        const v = await promptDialog('Samples to include', { label: 'Number of recent samples the table statistics use', ok: 'Set' });
+        if (v != null && +v > 0) set(Math.round(+v));
+      } }],
+  });
+}
+
+function mouseHelp() {
+  const rows = [
+    ['Drag, or wheel', 'Move through time'],
+    ['<span class="kbd">Ctrl</span> + wheel', 'Zoom in or out'],
+    ['<span class="kbd">Shift</span> + wheel', 'Scroll the list of timelines'],
+    ['<span class="kbd">Shift</span> + drag', 'Look closely at a period'],
+    ['Click a red mark', 'What was lost there, and what else'],
+    ['Double-click', 'Show the table’s statistics for that moment'],
+    ['Right-click', 'Comment, hide, float in its own window and more'],
+  ];
+  modal({ title: 'Finding your way in the timelines', size: 'sm', body: `<dl class="help">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` });
+}
+
 export function popOut(id) {
   const w = window.open('#/pop/' + id, 'op-pop-' + id, 'width=1100,height=300');
   if (!w) toast('Pop-up blocked', 'Allow pop-ups for this page to float a timeline in its own window.', { kind: 'warn' });
@@ -165,7 +195,7 @@ export function mount(root, opts = {}) {
     ${opts.timelinesOnly ? '' : `<section class="upper" style="${pref('upperH', 0) ? `height:${pref('upperH', 0)}px` : 'max-height:46vh'}">
       <div class="paneh">
         <h2>Targets</h2>
-        <span class="chip" data-focus-chip></span>
+        <button type="button" class="chip" data-focus-chip></button>
         <span class="hint mono hide-md" data-sample-set></span>
         <span data-alert-chips style="display:contents"></span>
         <span class="spacer"></span>
@@ -184,7 +214,7 @@ export function mount(root, opts = {}) {
         <button class="chip accent" data-live></button>
         <span class="spacer"></span>
         <span class="hint hide-md" data-hidden-note></span>
-        <span class="hint hide-md">Wheel or drag to scroll · <span class="kbd">Ctrl</span> + wheel to zoom · <span class="kbd">Shift</span> + wheel for the list · <span class="kbd">Shift</span> + drag to inspect a period · double-click to focus</span>
+        <button class="btn ghost sm hide-md" data-help>${icon('mouse')} Mouse and keys</button>
       </div>
       <div class="tl-axis"><div data-axis-note></div><canvas data-axis></canvas></div>
       <div class="tl-scroll" data-tl-scroll><div data-tl-rows></div><div class="empty" data-tl-empty hidden></div></div>
@@ -211,12 +241,12 @@ export function mount(root, opts = {}) {
   tl.axis = q('[data-axis]');
 
   // ---------- table ----------
-  function computeStats() {
-    stats.clear();
+  function computeStats(only = null) {
+    if (!only) stats.clear();
     let mx = 0;
     for (const t of S.st.targets) {
-      const st = tableStats(t.id);
-      stats.set(t.id, st);
+      if (!only || only.has(t.id) || !stats.has(t.id)) stats.set(t.id, tableStats(t.id));
+      const st = stats.get(t.id);
       if (st.max != null && st.max > mx) mx = st.max;
     }
     linMax = niceCeil(Math.max(1, mx * 1.05));
@@ -241,7 +271,7 @@ export function mount(root, opts = {}) {
     computeStats();
     const groups = groupsInOrder();
     const sortKey = M.sort?.key;
-    const th = (key, label, cls = '') => `<th class="sortable ${cls} ${sortKey === key ? 'sorted' + (M.sort.dir > 0 ? ' asc' : '') : ''}" data-sort="${key}">${label}</th>`;
+    const th = (key, label, cls = '') => `<th tabindex="0" aria-sort="${sortKey !== key ? 'none' : M.sort.dir > 0 ? 'ascending' : 'descending'}" class="sortable ${cls} ${sortKey === key ? 'sorted' + (M.sort.dir > 0 ? ' asc' : '') : ''}" data-sort="${key}">${label}</th>`;
     const pct = v => (Math.log10(v) - Math.log10(LOG0)) / (Math.log10(LOG1) - Math.log10(LOG0)) * 100;
     const axis = s.graphScale === 'linear'
       ? [0, linMax / 2, linMax].map((v, i, a) => `<span class="${i === 0 ? 'first' : i === a.length - 1 ? 'last' : ''}" data-lin="${i}" style="left:${i * 50}%">${i === a.length - 1 ? fmtMs(v) + ' ms' : fmtMs(v)}</span>`).join('')
@@ -249,7 +279,7 @@ export function mount(root, opts = {}) {
     let html = `<table class="tg"><colgroup><col style="width:34px"><col style="width:190px">${has('address') ? '<col style="width:250px">' : ''}${NUM_COLS.filter(has).map(() => '<col style="width:76px">').join('')}${has('graph') ? '<col>' : ''}</colgroup>
       <thead><tr><th></th>${th('name', 'Name', 'l')}${has('address') ? th('address', 'Address', 'l') : ''}${NUM_COLS.filter(has).map(c => th(c, COLS[c].label)).join('')}${has('graph') ? `<th class="gcell"><div class="gaxis" data-gaxis>${axis}</div></th>` : ''}</tr></thead><tbody>`;
     const ncols = 2 + (has('address') ? 1 : 0) + NUM_COLS.filter(has).length + (has('graph') ? 1 : 0);
-    const row = t => `<tr class="row ${t.id === M.selected ? 'sel' : ''}" data-id="${t.id}" draggable="${!M.sort}">
+    const row = t => `<tr class="row ${t.id === M.selected ? 'sel' : ''}" data-id="${t.id}" tabindex="0" draggable="${!M.sort}">
       <td class="st"><span class="sd"></span></td>
       <td class="name l" title="${esc(t.name)}"><span>${esc(t.name)}</span><span data-tags></span></td>
       ${has('address') ? `<td class="addr l" title="${esc(addrOf(t))} ${esc(t.dnsName || '')}">${esc(addrOf(t))}${t.dnsName && t.dnsName !== t.name && t.dnsName !== t.ip ? ` <span>${esc(t.dnsName)}</span>` : ''}</td>` : ''}
@@ -260,7 +290,7 @@ export function mount(root, opts = {}) {
         const list = sortTargets(targets.filter(t => (t.group || '') === g), stats);
         if (!list.length) continue;
         const col = M.collapsed.has(g);
-        html += `<tr class="grp ${col ? 'collapsed' : ''}" data-group="${esc(g)}"><td colspan="${ncols}"><span style="margin-left:14px" class="caret">▾</span> ${esc(g || 'Ungrouped')}<span class="gs"></span></td></tr>`;
+        html += `<tr class="grp ${col ? 'collapsed' : ''}" data-group="${esc(g)}" tabindex="0" aria-expanded="${!col}"><td colspan="${ncols}"><span style="margin-left:14px" class="caret">▾</span> ${esc(g || 'Ungrouped')}<span class="gs"></span></td></tr>`;
         if (!col) html += list.map(row).join('');
       }
     } else {
@@ -277,16 +307,20 @@ export function mount(root, opts = {}) {
     updateTable();
   }
 
-  function updateTable() {
-    if (!q('[data-table-scroll]')) { computeStats(); return; }
-    computeStats();
+  /** Refresh the numbers: of every target, or only of those with news. */
+  function updateTable(only = null) {
+    const oldMax = linMax;
+    computeStats(only);
+    if (!q('[data-table-scroll]')) return;
     const s = settings();
+    if (s.graphScale === 'linear' && linMax !== oldMax) only = null;
     for (const [id, r] of rowRefs) {
+      if (only && !only.has(id)) continue;
       const t = S.byId.get(id), st = stats.get(id);
       if (!t || !st) continue;
       const lv = t.paused ? 'paused' : level(st);
       r.sd.className = 'sd ' + lv;
-      r.tags.innerHTML = (t.paused ? '<span class="paused-tag">paused</span>' : '') + (t.error ? `<span class="err-tag" title="${esc(t.error)}">${esc(t.error)}</span>` : '');
+      setHTML(r.tags, (t.paused ? '<span class="paused-tag">paused</span>' : '') + (t.error ? `<span class="err-tag" title="${esc(t.error)}">${esc(t.error)}</span>` : ''));
       const c = r.cells;
       if (c.loss) { c.loss.textContent = st.n ? st.loss.toFixed(0) + '%' : '—'; c.loss.className = 'loss ' + (!st.n ? 'zero' : st.loss === 0 ? 'zero' : st.loss >= 20 ? 'bad' : 'warn'); }
       if (c.cur) { c.cur.textContent = !st.n ? '—' : st.curLost ? 'lost' : fmtMs(st.cur); c.cur.className = st.curLost ? 'lost' : latencyClass(st.cur); }
@@ -318,12 +352,13 @@ export function mount(root, opts = {}) {
     const K = s.samplesToInclude;
     if (M.focus) {
       chip.className = 'chip accent';
-      chip.innerHTML = `${icon('focus')} Focused on ${esc(fmtTime(M.focus.end))} · ${K} samples <button class="btn ghost sm" data-unfocus style="height:20px;margin-right:-6px">Back to live</button>`;
-      chip.querySelector('[data-unfocus]').onclick = () => { setFocus(null); updateTable(); tl.request('graphs'); };
+      chip.title = 'Back to the newest samples';
+      setHTML(chip, `${icon('focus')} Focused on ${esc(fmtTime(M.focus.end))} · ${K} samples · <b>Back to live</b>`);
     } else {
       chip.className = 'chip';
       const ms = K * s.intervalMs;
-      chip.innerHTML = `Statistics over the last <b>&nbsp;${K} samples&nbsp;</b> (${fmtSpan(Math.round(ms / 1000)) || ms + ' ms'})`;
+      chip.title = 'Change how many samples the table looks at';
+      setHTML(chip, `Statistics over the last <b>${K} samples</b> (${ms < 1000 ? ms + ' ms' : fmtSpan(Math.round(ms / 1000))}) <span class="car">▾</span>`);
     }
     let from = Infinity, to = -Infinity;
     for (const st of stats.values()) if (st.n) { from = Math.min(from, st.from); to = Math.max(to, st.to); }
@@ -332,14 +367,14 @@ export function mount(root, opts = {}) {
     const ac = q('[data-alert-chips]');
     if (ac) {
       const act = S.active.slice(0, 3);
-      ac.innerHTML = act.map(a => {
+      setHTML(ac, act.map(a => {
         if (!a.target) return `<a class="chip bad" href="#/alerts/${a.rule}" title="${esc(a.reason)}"><span class="sd bad" style="width:7px;height:7px;box-shadow:none"></span>${esc(a.ruleName)}</a>`;
         const t = S.byId.get(a.target);
         return t ? `<a class="chip bad" href="#/target/${a.target}" title="${esc(a.reason)}"><span class="sd bad" style="width:7px;height:7px;box-shadow:none"></span>${esc(t.name)}: ${esc(firstReason(a.reason))}</a>` : '';
-      }).join('') + (S.active.length > 3 ? `<a class="chip bad" href="#/alerts">+${S.active.length - 3} more</a>` : '');
+      }).join('') + (S.active.length > 3 ? `<a class="chip bad" href="#/alerts">+${S.active.length - 3} more</a>` : ''));
     }
     const lg = q('[data-legend]');
-    if (lg) lg.innerHTML = s.showLegend ? `<span class="legend hide-md" title="Latency colours (Settings → Display)"><span class="g">0–${s.warnMs} ms</span><span class="w">${s.warnMs + 1}–${s.critMs} ms</span><span class="c">${s.critMs + 1}+ ms</span></span>` : '';
+    if (lg) setHTML(lg, s.showLegend ? `<span class="legend hide-md" title="Latency colours (Settings → Display)"><span class="g">0–${s.warnMs} ms</span><span class="w">${s.warnMs + 1}–${s.critMs} ms</span><span class="c">${s.critMs + 1}+ ms</span></span>` : '');
   }
 
   // ---------- timelines ----------
@@ -384,8 +419,7 @@ export function mount(root, opts = {}) {
       live.innerHTML = `${icon('live')} Viewing the past · go live`;
     }
     q('[data-scale]').value = settings().scaleMode;
-    const custom = !SPANS.some(([s]) => s === span);
-    q('[data-axis-note]').textContent = `${custom ? fmtSpan(span) + ' · ' : ''}${fmtSpanText(span)} · interval ${settings().intervalMs >= 1000 ? +(settings().intervalMs / 1000).toFixed(2) + ' s' : settings().intervalMs + ' ms'}`;
+    q('[data-axis-note]').textContent = `${tl.live() ? 'Last ' : ''}${fmtSpanWords(span)} · every ${fmtInterval(settings().intervalMs)}`;
   }
 
   function status() {
@@ -424,6 +458,14 @@ export function mount(root, opts = {}) {
     const sp = e.target.closest('[data-span]');
     if (sp) { tl.setSpan(+sp.dataset.span); toolbar(); return; }
     if (e.target.closest('[data-live]')) { tl.goLive(); toolbar(); return; }
+    if (e.target.closest('[data-help]')) { mouseHelp(); return; }
+    const fc = e.target.closest('[data-focus-chip]');
+    if (fc) {
+      if (M.focus) { setFocus(null); updateTable(); tl.request('graphs'); return; }
+      const r = fc.getBoundingClientRect();
+      samplesMenu(r.left, r.bottom + 4);
+      return;
+    }
     if (e.target.closest('[data-columns]')) { const r = e.target.closest('[data-columns]').getBoundingClientRect(); columnsMenu(r.left, r.bottom + 4); return; }
     const th = e.target.closest('th[data-sort]');
     if (th) {
@@ -449,6 +491,16 @@ export function mount(root, opts = {}) {
   root.addEventListener('dblclick', e => {
     const tr = e.target.closest('tr.row');
     if (tr) location.hash = '#/target/' + tr.dataset.id;
+  });
+  root.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (!e.target.matches('tr.row, tr.grp, th[data-sort]')) return;
+    e.preventDefault();
+    if (e.target.matches('tr.row')) { location.hash = '#/target/' + e.target.dataset.id; return; }
+    // Sorting and folding redraw the table; keep the focus where it was.
+    const at = e.target.matches('th') ? `th[data-sort="${e.target.dataset.sort}"]` : `tr.grp[data-group="${CSS.escape(e.target.dataset.group)}"]`;
+    e.target.click();
+    q(at)?.focus();
   });
   root.addEventListener('contextmenu', e => {
     const tr = e.target.closest('tr.row');
@@ -527,10 +579,26 @@ export function mount(root, opts = {}) {
     split.addEventListener('dblclick', () => { setPref('upperH', 0); q('.upper').style.height = ''; q('.upper').style.maxHeight = '46vh'; tl.request('graphs'); });
   }
 
-  let lastTable = 0;
-  offs.push(on('samples', () => {
+  // A table sorted by a measurement follows it, but not under the mouse.
+  function resort() {
+    const key = M.sort?.key;
+    if (!key || M.focus || key === 'name' || key === 'address' || modalOpen() || menuOpen() || root.matches(':hover')) return;
+    const groups = groupsInOrder() || [''];
+    const want = groups.flatMap(g => M.collapsed.has(g) && groups.length > 1 ? [] : sortTargets(S.st.targets.filter(t => groups.length === 1 || (t.group || '') === g), stats)).map(t => t.id);
+    if (want.join() !== [...rowRefs.keys()].join()) rebuild();
+  }
+
+  let news = new Set(), lastTable = 0, lastSort = performance.now();
+  offs.push(on('samples', batch => {
+    if (document.hidden) return; // it catches up when the tab shows again
+    for (const x of batch) news.add(x[0]);
     const t = performance.now();
-    if (t - lastTable > 200) { lastTable = t; if (!M.focus) updateTable(); }
+    if (t - lastTable > 200) {
+      lastTable = t;
+      if (!M.focus) updateTable(news);
+      news = new Set();
+      if (t - lastSort > 5000) { lastSort = t; resort(); }
+    }
     if (tl.live()) tl.request('graphs');
   }));
   offs.push(on('state', () => rebuild()));
@@ -556,12 +624,6 @@ export function mount(root, opts = {}) {
       tl.destroy();
     },
   };
-}
-
-function fmtSpanText(sec) {
-  const [, label] = SPANS.find(([s]) => s === sec) || [];
-  if (!label) return 'Custom span';
-  return `Graph time = ${fmtSpan(sec).replace(' min', ' minutes').replace(/ h$/, ' hours').replace(/ d$/, ' days')}`;
 }
 
 function firstReason(r) { return (r || '').split(',')[0] || 'problem'; }
@@ -595,6 +657,7 @@ function mountPhone(root) {
   }
 
   function update() {
+    if (document.hidden) return;
     let ok = 0, lossy = 0, down = 0;
     const span = 5 * 60e3, t1 = now(), t0 = t1 - span;
     for (const r of list.querySelectorAll('.mrow')) {
@@ -610,13 +673,16 @@ function mountPhone(root) {
       else { b.textContent = fmtMs(st.cur); sm.textContent = 'ms · ' + st.loss.toFixed(0) + '%'; sm.className = st.loss >= 20 ? 'l' : st.loss > 0 ? 'w' : ''; }
       drawSpark(r.querySelector('canvas'), seriesSeg(series(id), t0, t1));
     }
-    root.querySelector('[data-sum]').innerHTML = `<span class="chip good"><b>${ok}</b>&nbsp;OK</span>${lossy ? `<span class="chip warn"><b>${lossy}</b>&nbsp;losing packets</span>` : ''}${down ? `<span class="chip bad"><b>${down}</b>&nbsp;down</span>` : ''}<span class="chip">last ${K()} samples</span>`;
+    setHTML(root.querySelector('[data-sum]'), `<span class="chip good"><b>${ok}</b>&nbsp;OK</span>${lossy ? `<span class="chip warn"><b>${lossy}</b>&nbsp;losing packets</span>` : ''}${down ? `<span class="chip bad"><b>${down}</b>&nbsp;down</span>` : ''}<span class="chip">last ${K()} samples</span>`);
     const al = list.querySelector('[data-alerts]');
-    if (al) al.innerHTML = S.active.map(a => {
-      if (!a.target) return `<button class="malert" data-href="#/alerts/${a.rule}"><span class="n">${esc(a.ruleName)}</span><span class="d">${esc(a.reason)}</span><span class="t">${fmtDuration(now() - a.since)}</span></button>`;
+    if (al) {
+      setHTML(al, S.active.map(a => {
+      if (!a.target) return `<button class="malert" data-href="#/alerts/${a.rule}"><span class="n">${esc(a.ruleName)}</span><span class="d">${esc(a.reason)}</span><span class="t" data-since="${a.since}"></span></button>`;
       const t = S.byId.get(a.target);
-      return t ? `<button class="malert" data-id="${a.target}"><span class="n">${esc(t.name)}</span><span class="d">${esc(a.reason || a.ruleName)}</span><span class="t">${fmtDuration(now() - a.since)}</span></button>` : '';
-    }).join('');
+      return t ? `<button class="malert" data-id="${a.target}"><span class="n">${esc(t.name)}</span><span class="d">${esc(a.reason || a.ruleName)}</span><span class="t" data-since="${a.since}"></span></button>` : '';
+      }).join(''));
+      for (const x of al.querySelectorAll('[data-since]')) x.textContent = fmtDuration(now() - x.dataset.since);
+    }
   }
 
   list.addEventListener('click', e => {

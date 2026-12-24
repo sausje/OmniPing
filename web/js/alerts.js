@@ -1,7 +1,7 @@
 // Alert rules: conditions, actions and the targets they watch, plus a feed
 // of what fired and whether each notification was delivered.
 
-import { S, on, now, addrOf } from './store.js';
+import { S, on, now, addrOf, lastStats, level, settings } from './store.js';
 import { api } from './api.js';
 import { fmtWhen, fmtDuration, fmtMs, esc } from './fmt.js';
 import { icon, confirmDialog, toast, errorToast } from './ui.js';
@@ -128,7 +128,7 @@ export function mount(root, arg, arg2) {
         <label class="switch" title="Enabled"><input type="checkbox" data-enabled ${d.enabled ? 'checked' : ''}><span></span></label><span class="muted" style="font-size:12.5px">${d.enabled ? 'Enabled' : 'Off'}</span>
         <span class="spacer"></span>
         ${d.id ? `<button class="btn" data-dup>Duplicate</button><button class="btn" data-test ${dirty ? 'disabled title="Save first"' : ''}>Send test alert</button><button class="btn danger" data-del>${icon('trash')}</button>` : ''}
-        ${dirty && d.id ? '<button class="btn" data-discard>Discard</button>' : ''}
+        ${d.id ? `<button class="btn" data-discard ${dirty ? '' : 'hidden'}>Discard</button>` : ''}
         <button class="btn primary" data-save ${dirty ? '' : 'disabled'}>${d.id ? 'Save changes' : 'Create rule'}</button>
       </div>
       ${firing.length ? `<div class="banner" style="border-radius:8px;border:0">${icon('bell')} Firing now for ${firing.map(a => esc(alertTargets(a)) + ' (' + fmtDuration(now() - a.since) + ')').join(', ')}</div>` : ''}
@@ -163,7 +163,7 @@ export function mount(root, arg, arg2) {
           <label class="check"><input type="checkbox" data-all ${d.scope.all ? 'checked' : ''}> All targets, including ones added later</label>
           ${d.scope.all ? '' : `
             ${d.scope.groups.map(g => `<span class="tchip">${icon('tag')} ${esc(g)}<button data-rm-g="${esc(g)}" aria-label="Remove">×</button></span>`).join('')}
-            ${d.scope.targets.map(id => { const t = S.byId.get(id); return t ? `<span class="tchip"><span class="sd good" style="width:7px;height:7px"></span>${esc(t.name)}<button data-rm-t="${id}" aria-label="Remove">×</button></span>` : ''; }).join('')}
+            ${d.scope.targets.map(id => { const t = S.byId.get(id); return t ? `<span class="tchip"><span class="sd ${t.paused ? 'paused' : level(lastStats(t.id, settings().samplesToInclude))}" style="width:7px;height:7px"></span>${esc(t.name)}<button data-rm-t="${id}" aria-label="Remove">×</button></span>` : ''; }).join('')}
             ${targetOpts || groupOpts ? `<select class="input" data-add-scope style="width:auto;height:28px"><option value="">+ Add targets or groups</option>${groupOpts}${targetOpts}</select>` : ''}`}
         </div>
         ${included.length || hasExceptions ? `<div class="targets-pick except">
@@ -198,17 +198,29 @@ export function mount(root, arg, arg2) {
       ${e.sent?.length ? `<div class="sent">${e.sent.map(s => `<span class="${s.state}" title="${esc(s.err || '')}">${esc(s.name)} ${s.state === 'ok' ? '✓' : s.state === 'failed' ? '✗ ' + esc(s.err || '') : s.state === 'retrying' ? '↻ retrying' : '…'}</span>`).join('')}</div>` : ''}</div></div>`).join('');
   }
 
-  const change = () => { dirty = true; editor(); list(); };
+  // After typing: only the buttons change, so the field keeps its focus.
+  const touched = () => {
+    dirty = true;
+    q('[data-save]').disabled = false;
+    if (q('[data-discard]')) q('[data-discard]').hidden = false;
+    if (q('[data-test]')) q('[data-test]').disabled = true;
+  };
+  // Redrawing the editor replaces every control; keep the keyboard focus.
+  const change = () => {
+    dirty = true;
+    const had = q('[data-editor]').contains(document.activeElement) ? document.activeElement : null;
+    const at = had && [...had.attributes].filter(x => x.name.startsWith('data-')).map(x => `[${x.name}="${CSS.escape(x.value)}"]`).join('');
+    editor(); list();
+    if (at) q('[data-editor]').querySelector(at)?.focus({ preventScroll: true });
+  };
 
   root.addEventListener('click', async e => {
     const r = e.target.closest('[data-rule]');
     if (r) {
-      if (dirty && !(await confirmDialog('Discard your changes to this rule?', { ok: 'Discard', danger: true }))) return;
       location.hash = '#/alerts/' + r.dataset.rule; return;
     }
     const nw = e.target.closest('[data-new], [data-new-outage]');
     if (nw) {
-      if (dirty && !(await confirmDialog('Discard your changes to this rule?', { ok: 'Discard', danger: true }))) return;
       location.hash = nw.matches('[data-new]') ? '#/alerts/new' : '#/alerts/new-outage'; return;
     }
     if (!draft) return;
@@ -259,11 +271,11 @@ export function mount(root, arg, arg2) {
   root.addEventListener('input', e => {
     if (!draft) return;
     const t = e.target;
-    if (t.matches('[data-name]')) { draft.name = t.value; dirty = true; list(); q('[data-save]').disabled = false; return; }
-    if (t.matches('[data-message]')) { draft.message = t.value; dirty = true; q('[data-save]').disabled = false; return; }
-    if (t.matches('[data-message-end]')) { draft.messageEnd = t.value; dirty = true; q('[data-save]').disabled = false; return; }
-    if (t.matches('[data-cond]')) { draft.conds.find(c => c.type === t.dataset.cond)[t.dataset.key] = t.value; dirty = true; q('[data-save]').disabled = false; return; }
-    if (t.matches('[data-act-rep]')) { draft.actions[+t.dataset.actRep].repeatMin = +t.value || 0; dirty = true; q('[data-save]').disabled = false; }
+    if (t.matches('[data-name]')) { draft.name = t.value; touched(); list(); return; }
+    if (t.matches('[data-message]')) { draft.message = t.value; touched(); return; }
+    if (t.matches('[data-message-end]')) { draft.messageEnd = t.value; touched(); return; }
+    if (t.matches('[data-cond]')) { draft.conds.find(c => c.type === t.dataset.cond)[t.dataset.key] = t.value; touched(); return; }
+    if (t.matches('[data-act-rep]')) { draft.actions[+t.dataset.actRep].repeatMin = +t.value || 0; touched(); }
   });
   root.addEventListener('change', e => {
     if (!draft) return;
@@ -296,7 +308,9 @@ export function mount(root, arg, arg2) {
 
   pick(arg === 'new' || arg === 'new-outage' ? arg : arg || null, arg2);
   feed();
-  return { unmount() { offs.forEach(f => f()); } };
+  // A new rule nobody touched yet can go without asking.
+  const fresh = draft && !draft.id ? JSON.stringify(draft) : '';
+  return { unmount() { offs.forEach(f => f()); }, unsaved: () => dirty && !!draft && JSON.stringify(draft) !== fresh };
 }
 
 /** A traceroute from the alert history: its verdict, and the hops to open. */
