@@ -1,6 +1,6 @@
 # Alerts and notifications
 
-The Alerts page has two tabs: what happened, and the rules that decide when you get a message.
+The Alerts page has your rules, and next to them what they sent lately. Two extra parts can be turned on or off per browser under **Settings → Display → Alerts page**: a tab with incidents, and a preview of what a rule would have done. They start on in the new layout and off in the classic one.
 
 ## Incidents
 
@@ -16,7 +16,7 @@ A rule watches all targets, or the targets and groups you pick. Under **Except**
 
 Alerts go by what OmniPing measured itself. After its computer slept or OmniPing was stopped, the network first gets 20 seconds to come up, and pings lost while a target was expected to be off don't count. An alert that was firing when OmniPing restarted goes on where it left off.
 
-Below the conditions, **The last 7 days** shows what the rule would have done with the pings of the past week, and follows while you change it. It counts the way the real alerts do: other outage rules hold alerts back, and expected-off times don't count.
+With the preview on, **The last 7 days** below the conditions shows what the rule would have done with the pings of the past week, and follows while you change it. It counts the way the real alerts do: other outage rules hold alerts back, and expected-off times don't count.
 
 ## Outage rules
 

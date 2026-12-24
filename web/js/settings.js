@@ -1,7 +1,7 @@
 // Settings: General, Display and Packet, plus storage,
 // notification channels, import/export, the Windows app and server details.
 
-import { S, on, pref, setPref, settings, now, layout, setLayout } from './store.js';
+import { S, on, pref, setPref, settings, now, layout, setLayout, option, setOption } from './store.js';
 import { api } from './api.js';
 import { fmtBytes, fmtNum, fmtDuration, fmtDateTime, fmtDate, esc } from './fmt.js';
 import { icon, modal, toast, errorToast, confirmDialog, promptDialog, themeSwitch, chime } from './ui.js';
@@ -64,6 +64,7 @@ export function mount(root, section) {
   const row = (label, desc, ctl, key = '') => `<div class="srow"><div><div class="k">${label}</div>${desc ? `<div class="d">${desc}</div>` : ''}</div>
     <div class="ctl">${key ? `<span class="saved-flag ${Date.now() - (savedAt[key] || 0) < 1500 ? 'on' : ''}" data-saved="${key}" role="status">Saved</span>` : ''}${ctl}</div></div>`;
   const sw = key => `<label class="switch"><input type="checkbox" data-key="${key}" ${settings()[key] ? 'checked' : ''}><span></span></label>`;
+  const opt = k => `<label class="switch"><input type="checkbox" data-opt="${k}" ${option(k) ? 'checked' : ''}><span></span></label>`;
   const num = (key, unit, { min = 0, max = 1e9, step = 1, w = 100 } = {}) =>
     `<input class="input num-in" style="width:${w}px" type="number" data-key="${key}" min="${min}" max="${max}" step="${step}" value="${settings()[key]}">${unit ? `<span class="unit">${unit}</span>` : ''}`;
   const sel = (key, opts) => `<select class="input" data-key="${key}" style="width:auto">${opts.map(([v, l]) => `<option value="${v}" ${String(settings()[key]) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
@@ -91,9 +92,11 @@ export function mount(root, section) {
     }
     if (sec === 'display') {
       const cols = [['address', 'Address'], ['loss', 'Loss'], ['cur', 'Current'], ['avg', 'Average'], ['min', 'Minimum'], ['max', 'Maximum'], ['jitter', 'Jitter'], ['graph', 'Graph']];
-      html = `<h2>Display</h2><p class="intro">How OmniPing looks. The layout is for this browser only; the rest applies to every browser.</p>` +
+      html = `<h2>Display</h2><p class="intro">How OmniPing looks. The layout and the alerts page are for this browser only; the rest applies to every browser.</p>` +
         group('Layout', `<div class="lay-pick" role="radiogroup" aria-label="Layout">${[['classic', 'Classic', 'A table with the numbers, and the timelines below it.'], ['new', 'New', 'One list with a timeline in every row, a strip of the last week, and a host’s details beside the list.']].map(([k, l, d]) =>
           `<label class="${layout() === k ? 'on' : ''}"><input type="radio" name="layout" data-layout="${k}" ${layout() === k ? 'checked' : ''}>${LAYOUT_ART[k]}<b>${l}</b><span>${d}</span></label>`).join('')}</div>`) +
+        group('Alerts page', row('Incidents', 'A tab with what went wrong lately, one entry per problem. Off: the Alerts page opens on your rules, as before.', opt('incidents'), 'opt-incidents') +
+          row('What a rule would have done', 'Under a rule’s conditions, how often it would have fired in the last 7 days.', opt('preview'), 'opt-preview')) +
         group('Latency colours', row('Show the legend of good, warning and critical times', '', sw('showLegend'), 'showLegend') +
           row('Warning (yellow) from', 'Averages at or above this are shown in yellow.', num('warnMs', 'ms', { min: 1 }), 'warnMs') +
           row('Critical (red) from', 'Averages at or above this are shown in red.', num('critMs', 'ms', { min: 1 }), 'critMs') +
@@ -392,6 +395,7 @@ ${p.body}`, at: Date.now(), loading: false };
       document.querySelector(`[data-layout="${t.dataset.layout}"]`)?.focus();
       return;
     }
+    if (t.matches('[data-opt]')) { setOption(t.dataset.opt, t.checked); flash('opt-' + t.dataset.opt); return; }
     if (t.matches('[data-app]')) { saveApp({ [t.dataset.app]: t.checked }, 'app-' + t.dataset.app); return; }
     if (t.matches('[data-local="sound"]')) { setPref('sound', t.checked); return; }
     if (t.matches('[data-local="desktop"]')) {

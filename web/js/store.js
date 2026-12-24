@@ -45,6 +45,11 @@ export function setPref(key, v) {
 export const layout = () => pref('layout', 'classic') === 'new' ? 'new' : 'classic';
 export function setLayout(v) { setPref('layout', v); emit('layout', v); }
 
+/** Newer parts of the page this browser can turn on or off: 'incidents' and
+ * 'preview'. Until someone chooses, they go with the new layout. */
+export const option = k => pref('opt-' + k, layout() === 'new');
+export const setOption = (k, v) => setPref('opt-' + k, v);
+
 /** Sorted ping results of one target. r < 0 means lost. */
 export class Series {
   constructor() { this.t = []; this.r = []; }

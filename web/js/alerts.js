@@ -1,7 +1,7 @@
 // Alert rules: conditions, actions and the targets they watch, plus a feed
 // of what fired and whether each notification was delivered.
 
-import { S, on, now, addrOf, lastStats, level, settings } from './store.js';
+import { S, on, now, addrOf, lastStats, level, settings, option } from './store.js';
 import { api } from './api.js';
 import { fmtWhen, fmtDuration, fmtMs, esc } from './fmt.js';
 import { icon, confirmDialog, toast, errorToast } from './ui.js';
@@ -69,8 +69,9 @@ function scopeTargets(scope, withExceptions = true) {
   return inc.filter(t => !xt.includes(t.id) && !(t.group && xg.includes(t.group)));
 }
 
-/** The alerts page: what happened, and the rules. */
+/** The alerts page: the rules, and what happened when that is turned on. */
 export function mount(root, arg, arg2) {
+  if (!option('incidents')) return mountRules(root, arg === 'rules' ? null : arg, arg2);
   const rules = !!arg;
   root.innerHTML = `<nav class="al-tabs" aria-label="Alerts"><a href="#/alerts" class="${rules ? '' : 'on'}">Incidents</a><a href="#/alerts/rules" class="${rules ? 'on' : ''}">Rules</a></nav><div class="view" data-tab></div>`;
   const tab = root.querySelector('[data-tab]');
@@ -153,7 +154,7 @@ function mountRules(root, arg, arg2) {
         ${condRow('ipchange', `The address behind a name changes <span class="chip">dynamic DNS</span>`)}
       </section>
 
-      <section class="sec pv" data-preview></section>
+      ${option('preview') ? '<section class="sec pv" data-preview></section>' : ''}
 
       <section class="sec">
         <div class="sec-h"><h3>Actions</h3><span class="muted">Each action picks when it runs: when the alert starts, on every sample while it lasts, when it ends, or on every sample while all is well.</span></div>
@@ -195,9 +196,10 @@ function mountRules(root, arg, arg2) {
           <label for="msg-end">When it ends</label><textarea class="input" id="msg-end" data-message-end rows="2" placeholder="${d.together ? '{rule} lasted {duration}, from {since} to {until}.' : '{target} recovered after {duration}.'}">${esc(d.messageEnd)}</textarea>
           <div class="dim" style="font-size:12px">Placeholders: {target} {ip} {host} {group} {rule} {state} {reason} {time} {duration} {since} {until}</div></div>
       </section>`;
-    preview.show(q('[data-preview]'), toSave());
+    showPreview();
   }
-  const preview = rulePreview();
+  const preview = option('preview') ? rulePreview() : null;
+  const showPreview = () => { if (preview) preview.show(q('[data-preview]'), toSave()); };
   const toSave = () => ({ ...draft, conds: draft.conds.map(c => ({ ...c, value: +c.value || 0, samples: Math.max(1, +c.samples || 1) })) });
 
   function feed() {
@@ -289,7 +291,7 @@ function mountRules(root, arg, arg2) {
     if (t.matches('[data-name]')) { draft.name = t.value; touched(); list(); return; }
     if (t.matches('[data-message]')) { draft.message = t.value; touched(); return; }
     if (t.matches('[data-message-end]')) { draft.messageEnd = t.value; touched(); return; }
-    if (t.matches('[data-cond]')) { draft.conds.find(c => c.type === t.dataset.cond)[t.dataset.key] = t.value; touched(); preview.show(q('[data-preview]'), toSave()); return; }
+    if (t.matches('[data-cond]')) { draft.conds.find(c => c.type === t.dataset.cond)[t.dataset.key] = t.value; touched(); showPreview(); return; }
     if (t.matches('[data-act-rep]')) { draft.actions[+t.dataset.actRep].repeatMin = +t.value || 0; touched(); }
   });
   root.addEventListener('change', e => {
@@ -325,7 +327,7 @@ function mountRules(root, arg, arg2) {
   feed();
   // A new rule nobody touched yet can go without asking.
   const fresh = draft && !draft.id ? JSON.stringify(draft) : '';
-  return { unmount() { offs.forEach(f => f()); preview.stop(); }, unsaved: () => dirty && !!draft && JSON.stringify(draft) !== fresh };
+  return { unmount() { offs.forEach(f => f()); if (preview) preview.stop(); }, unsaved: () => dirty && !!draft && JSON.stringify(draft) !== fresh };
 }
 
 /** A traceroute from the alert history: its verdict, and the hops to open. */
