@@ -17,7 +17,7 @@ COPY web ./web
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
     go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/omniping .
 
-FROM alpine:3.24
+FROM alpine:3.25
 # ca-certificates for HTTPS notifications (ntfy, Telegram, ...), tzdata for
 # local times in alerts, tini to pass on stop signals and reap script processes
 RUN apk add --no-cache ca-certificates tzdata tini \
